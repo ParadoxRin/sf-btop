@@ -1,0 +1,8 @@
+/target/
+/dist/
+/installer/output/
+/installer/sf-btop.exe
+config.json
+*.tmp
+*.log
+*.pdb
