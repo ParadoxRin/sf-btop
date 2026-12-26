@@ -6,6 +6,8 @@
 
 **ScreenFetch × btop4win** — 一款基于 Windows 原生 **Direct2D + DirectWrite + DirectComposition** 打造的轻量级无边框桌面系统监视器。
 
+![sf-btop Preview](docs/preview.png)
+
 - **真透明桌面夹层**：通过 `WS_EX_NOREDIRECTIONBITMAP` + `CreateSwapChainForComposition` 精准嵌入 `Progman` 夹层（桌面图标在最上层、Wallpaper Engine 动态壁纸在底层），不遮挡也不模糊桌面图标。
 - **极致轻量零依赖**：静态链接单文件（无需 VC++ 运行库），桌面主程序常驻约 `55–64 MB` 内存，原生 Win32 暗色设置中心仅 `~15 MB`。
 - **全屏磨砂 & 任务栏自适应**：支持一整块全屏磨砂亚克力层与 `0%–95%` 遮罩调节，自动避让上 / 下 / 左 / 右任意位置任务栏与 Dock 栏。
