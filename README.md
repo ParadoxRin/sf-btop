@@ -28,7 +28,7 @@
   - **NET**：基于 Windows 内核 `GetIfTable2` 物理网卡计数器的上下镜像双波形
   - **Audio**：WASAPI 系统音频环回 FFT 3 频段（BASS / MID / HIGH）微像素连续波形
   - **Clocks & Notes**：多时区世界时钟、倒计时、左右自定义便签
-- **暗色现代设置中心（实时预览）**：6 分页侧边栏、滑动条、10 项取色盘、ASCII 符号与组件快捷插入、开机自启动开关，所有修改约 `0.1s` 内同步到桌面。
+- **WinUI 3 Fluent 控制台（实时预览）**：采用 Windows 11 文件管理器风格（`MicaAlt` 云母材质 + 左侧 `NavigationView` + Fluent 设置卡片 + 原生 `ToggleSwitch` / `Slider` / `ColorPicker` 调色盘），支持 6 分页配置、ASCII 符号与组件快捷插入、开机自启动开关，所有修改约 `0.1s` 内实时同步到桌面（关闭控制台即释放全部内存）。
 
 ---
 

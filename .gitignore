@@ -2,6 +2,8 @@
 /dist/
 /installer/output/
 /installer/sf-btop.exe
+/settings-winui/bin/
+/settings-winui/obj/
 config.json
 *.tmp
 *.log
