@@ -123,6 +123,7 @@ public sealed class AppearanceConfig
     [JsonPropertyName("fg_opacity")] public float FgOpacity { get; set; } = 0.95f;
     [JsonPropertyName("font_preset")] public string FontPreset { get; set; } = "CascadiaMono";
     [JsonPropertyName("custom_font_path")] public string CustomFontPath { get; set; } = "";
+    [JsonPropertyName("console_theme")] public string ConsoleTheme { get; set; } = "system";
 }
 
 public sealed class AudioConfig

@@ -17,6 +17,7 @@ namespace SfBtopSettings;
 public sealed partial class MainWindow : Window
 {
     private AppConfig _cfg;
+    private AppWindow _appWindow;
     private bool _ready;
     private bool _iconButtonsBuilt;
     private bool _themeSwatchesBuilt;
@@ -44,8 +45,9 @@ public sealed partial class MainWindow : Window
         SetTitleBar(AppTitleBar);
         var hwnd = WindowNative.GetWindowHandle(this);
         var winId = Win32Interop.GetWindowIdFromWindow(hwnd);
-        var appWin = AppWindow.GetFromWindowId(winId);
-        appWin.Resize(new SizeInt32(980, 680));
+        _appWindow = AppWindow.GetFromWindowId(winId);
+        _appWindow.Resize(new SizeInt32(980, 680));
+        RootGrid.ActualThemeChanged += (_, _) => SyncTitleBarButtonColors();
 
         _debounceTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(140) };
         _debounceTimer.Tick += (_, _) =>
@@ -345,6 +347,8 @@ public sealed partial class MainWindow : Window
         // Page 5
         SelectComboByTag(ThemeCombo, cfg.Theme.Preset);
         RefreshColorSwatches();
+        SelectComboByTag(ConsoleThemeCombo, cfg.Appearance.ConsoleTheme);
+        ApplyConsoleTheme(cfg.Appearance.ConsoleTheme);
         RefreshSlider.Value = Math.Clamp(cfg.RefreshMs, 500, 3000);
         RefreshValText.Text = $"{RefreshSlider.Value:0} ms";
         StartupToggle.IsOn = ConfigStore.IsStartupEnabled();
@@ -432,6 +436,7 @@ public sealed partial class MainWindow : Window
         _cfg.NoteRight.Content = NrContentBox.Text.Replace("\r\n", "\n").Replace("\r", "\n");
 
         _cfg.RefreshMs = (ulong)(Math.Round(RefreshSlider.Value / 50.0) * 50);
+        _cfg.Appearance.ConsoleTheme = GetComboTag(ConsoleThemeCombo);
 
         try
         {
@@ -531,6 +536,45 @@ public sealed partial class MainWindow : Window
         if (!_ready) return;
         _ready = false; AudioShowToggle.IsOn = ModAudToggle.IsOn; _ready = true;
         if (LiveSyncToggle.IsOn) ApplyAndSave("已实时应用到桌面");
+    }
+
+    private void ApplyConsoleTheme(string mode)
+    {
+        RootGrid.RequestedTheme = mode switch
+        {
+            "dark" => ElementTheme.Dark,
+            "light" => ElementTheme.Light,
+            _ => ElementTheme.Default
+        };
+        SyncTitleBarButtonColors();
+    }
+
+    private void SyncTitleBarButtonColors()
+    {
+        if (!AppWindowTitleBar.IsCustomizationSupported()) return;
+        var tb = _appWindow.TitleBar;
+        bool isDark = RootGrid.ActualTheme == ElementTheme.Dark;
+        tb.ButtonForegroundColor = isDark ? Colors.White : Colors.Black;
+        tb.ButtonInactiveForegroundColor = isDark
+            ? Color.FromArgb(255, 160, 160, 160)
+            : Color.FromArgb(255, 110, 110, 110);
+        tb.ButtonHoverForegroundColor = isDark ? Colors.White : Colors.Black;
+        tb.ButtonHoverBackgroundColor = isDark
+            ? Color.FromArgb(24, 255, 255, 255)
+            : Color.FromArgb(20, 0, 0, 0);
+        tb.ButtonPressedBackgroundColor = isDark
+            ? Color.FromArgb(40, 255, 255, 255)
+            : Color.FromArgb(35, 0, 0, 0);
+        tb.ButtonBackgroundColor = Colors.Transparent;
+        tb.ButtonInactiveBackgroundColor = Colors.Transparent;
+    }
+
+    private void ConsoleThemeCombo_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_ready) return;
+        string mode = GetComboTag(ConsoleThemeCombo);
+        ApplyConsoleTheme(mode);
+        if (LiveSyncToggle.IsOn) ApplyAndSave("控制台主题已切换");
     }
 
     private void ThemeCombo_Changed(object sender, SelectionChangedEventArgs e)

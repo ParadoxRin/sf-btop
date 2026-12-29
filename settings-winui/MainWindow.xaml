@@ -9,7 +9,7 @@
         <MicaBackdrop Kind="BaseAlt" />
     </Window.SystemBackdrop>
 
-    <Grid>
+    <Grid x:Name="RootGrid">
         <Grid.RowDefinitions>
             <RowDefinition Height="44" />
             <RowDefinition Height="*" />
@@ -459,6 +459,20 @@
                         </Border>
 
                         <TextBlock Text="性能与系统集成" Style="{StaticResource SectionHeaderStyle}" />
+                        <Border Style="{StaticResource SettingsCardStyle}">
+                            <Grid>
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                <StackPanel>
+                                    <TextBlock Text="控制台外观主题" FontWeight="SemiBold" />
+                                    <TextBlock Text="切换控制台窗口的浅色 / 深色模式，或自动跟随 Windows 系统主题" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                </StackPanel>
+                                <ComboBox x:Name="ConsoleThemeCombo" Grid.Column="1" Width="170" VerticalAlignment="Center" SelectionChanged="ConsoleThemeCombo_Changed">
+                                    <ComboBoxItem Content="跟随系统" Tag="system" />
+                                    <ComboBoxItem Content="深色模式 (Dark)" Tag="dark" />
+                                    <ComboBoxItem Content="浅色模式 (Light)" Tag="light" />
+                                </ComboBox>
+                            </Grid>
+                        </Border>
                         <Border Style="{StaticResource SettingsCardStyle}">
                             <Grid>
                                 <Grid.ColumnDefinitions><ColumnDefinition Width="120" /><ColumnDefinition Width="*" /><ColumnDefinition Width="72" /></Grid.ColumnDefinitions>

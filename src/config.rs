@@ -130,6 +130,7 @@ pub struct AppearanceConfig {
     pub fg_opacity: f32,         // 0.2 .. 1.0
     pub font_preset: String,     // "CascadiaMono" | "CascadiaCode" | "Consolas" | "CourierNew" | "Custom"
     pub custom_font_path: String,
+    pub console_theme: String,   // "system" | "dark" | "light"
 }
 
 impl Default for AppearanceConfig {
@@ -146,6 +147,7 @@ impl Default for AppearanceConfig {
             fg_opacity: 0.95,
             font_preset: "CascadiaMono".into(),
             custom_font_path: String::new(),
+            console_theme: "system".into(),
         }
     }
 }
