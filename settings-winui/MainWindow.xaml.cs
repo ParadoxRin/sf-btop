@@ -18,8 +18,13 @@ public sealed partial class MainWindow : Window
 {
     private AppConfig _cfg;
     private bool _ready;
+    private bool _iconButtonsBuilt;
+    private bool _themeSwatchesBuilt;
+    private int _activeColorIdx;
+    private Flyout? _sharedColorFlyout;
+    private ColorPicker? _sharedColorPicker;
     private readonly DispatcherTimer _debounceTimer;
-    private readonly Border[] _swatchRects = new Border[10];
+    private readonly Border?[] _swatchRects = new Border?[10];
 
     private static readonly string[] ColorLabels =
         ["正文", "高亮", "暗字", "强调", "青色", "主色", "警告", "高载", "网络", "音频"];
@@ -49,13 +54,15 @@ public sealed partial class MainWindow : Window
             if (_ready && LiveSyncToggle.IsOn) ApplyAndSave("已实时应用到桌面");
         };
 
-        BuildDynamicButtons();
         _cfg = ConfigStore.LoadOrCreate();
         PopulateUi(_cfg);
     }
 
-    private void BuildDynamicButtons()
+    private void EnsureIconButtonsBuilt()
     {
+        if (_iconButtonsBuilt) return;
+        _iconButtonsBuilt = true;
+
         // 10 Dynamic Component Variable Pills (2 rows x 5)
         for (int row = 0; row < 2; row++)
         {
@@ -115,8 +122,14 @@ public sealed partial class MainWindow : Window
             }
             SymbolButtonsHost.Children.Add(sp);
         }
+    }
 
-        // 10 Theme Color Swatch Buttons with Native WinUI 3 ColorPicker Flyout
+    private void EnsureThemeSwatchesBuilt()
+    {
+        if (_themeSwatchesBuilt) return;
+        _themeSwatchesBuilt = true;
+
+        // 10 Theme Color Swatch Buttons sharing ONE lazily-created WinUI 3 ColorPicker Flyout
         for (int r = 0; r < 2; r++) ColorSwatchesGrid.RowDefinitions.Add(new RowDefinition());
         for (int c = 0; c < 5; c++) ColorSwatchesGrid.ColumnDefinitions.Add(new ColumnDefinition());
 
@@ -137,48 +150,54 @@ public sealed partial class MainWindow : Window
             content.Children.Add(sw);
             content.Children.Add(new TextBlock { Text = ColorLabels[idx], VerticalAlignment = VerticalAlignment.Center, FontSize = 12 });
 
-            var picker = new ColorPicker
-            {
-                ColorSpectrumShape = ColorSpectrumShape.Ring,
-                IsMoreButtonVisible = false,
-                IsColorSliderVisible = true,
-                IsColorChannelTextInputVisible = true,
-                IsHexInputVisible = true,
-                IsAlphaEnabled = false
-            };
-            picker.ColorChanged += (_, args) =>
-            {
-                if (!_ready) return;
-                byte[] rgb = [args.NewColor.R, args.NewColor.G, args.NewColor.B];
-                _cfg.Theme.SetColor(idx, rgb);
-                sw.Background = new SolidColorBrush(args.NewColor);
-                _ready = false;
-                SelectComboByTag(ThemeCombo, "custom");
-                _ready = true;
-                if (LiveSyncToggle.IsOn) ScheduleSave();
-            };
-
-            var flyout = new Flyout { Content = picker };
             var btn = new Button
             {
                 Content = content,
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 HorizontalContentAlignment = HorizontalAlignment.Left,
-                Padding = new Thickness(10, 6, 10, 6),
-                Flyout = flyout
+                Padding = new Thickness(10, 6, 10, 6)
             };
-            flyout.Opening += (_, _) =>
+            btn.Click += (s, _) =>
             {
+                if (_sharedColorFlyout == null || _sharedColorPicker == null)
+                {
+                    _sharedColorPicker = new ColorPicker
+                    {
+                        ColorSpectrumShape = ColorSpectrumShape.Ring,
+                        IsMoreButtonVisible = false,
+                        IsColorSliderVisible = true,
+                        IsColorChannelTextInputVisible = true,
+                        IsHexInputVisible = true,
+                        IsAlphaEnabled = false
+                    };
+                    _sharedColorPicker.ColorChanged += (_, args) =>
+                    {
+                        if (!_ready) return;
+                        byte[] rgb = [args.NewColor.R, args.NewColor.G, args.NewColor.B];
+                        _cfg.Theme.SetColor(_activeColorIdx, rgb);
+                        if (_swatchRects[_activeColorIdx] is Border targetSw)
+                            targetSw.Background = new SolidColorBrush(args.NewColor);
+                        _ready = false;
+                        SelectComboByTag(ThemeCombo, "custom");
+                        _ready = true;
+                        if (LiveSyncToggle.IsOn) ScheduleSave();
+                    };
+                    _sharedColorFlyout = new Flyout { Content = _sharedColorPicker };
+                }
+
+                _activeColorIdx = idx;
                 var c = _cfg.Theme.GetColor(idx);
                 _ready = false;
-                picker.Color = Color.FromArgb(255, c[0], c[1], c[2]);
+                _sharedColorPicker.Color = Color.FromArgb(255, c[0], c[1], c[2]);
                 _ready = true;
+                if (s is FrameworkElement fe) _sharedColorFlyout.ShowAt(fe);
             };
 
             Grid.SetRow(btn, idx / 5);
             Grid.SetColumn(btn, idx % 5);
             ColorSwatchesGrid.Children.Add(btn);
         }
+        RefreshColorSwatches();
     }
 
     private void InsertIntoIconEditor(string text)
@@ -195,6 +214,8 @@ public sealed partial class MainWindow : Window
     {
         if (args.SelectedItem is not NavigationViewItem item) return;
         string tag = item.Tag?.ToString() ?? "appearance";
+        if (tag == "icon") EnsureIconButtonsBuilt();
+        if (tag == "theme") EnsureThemeSwatchesBuilt();
         PageAppearance.Visibility = tag == "appearance" ? Visibility.Visible : Visibility.Collapsed;
         PageScreenFetch.Visibility = tag == "screenfetch" ? Visibility.Visible : Visibility.Collapsed;
         PageIcon.Visibility = tag == "icon" ? Visibility.Visible : Visibility.Collapsed;
@@ -223,8 +244,11 @@ public sealed partial class MainWindow : Window
     {
         for (int i = 0; i < 10; i++)
         {
-            var c = _cfg.Theme.GetColor(i);
-            _swatchRects[i].Background = new SolidColorBrush(Color.FromArgb(255, c[0], c[1], c[2]));
+            if (_swatchRects[i] is Border sw)
+            {
+                var c = _cfg.Theme.GetColor(i);
+                sw.Background = new SolidColorBrush(Color.FromArgb(255, c[0], c[1], c[2]));
+            }
         }
     }
 
