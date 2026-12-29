@@ -3,6 +3,7 @@ use crate::config::{
 };
 use crate::tray;
 use chrono::Local;
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::process::Command;
@@ -15,8 +16,8 @@ use windows::Win32::Graphics::Dwm::{
     DWMWCP_ROUND,
 };
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint,
-    FillRect, FrameRect, InvalidateRect, LineTo, MoveToEx, RoundRect, SelectObject, SetBkColor,
+    BeginPaint, CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, Ellipse,
+    EndPaint, FillRect, InvalidateRect, LineTo, MoveToEx, RoundRect, SelectObject, SetBkColor,
     SetBkMode, SetTextColor, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
     DEFAULT_PITCH, DT_CENTER, DT_LEFT, DT_SINGLELINE, DT_VCENTER, FF_DONTCARE, HBRUSH, HDC, HFONT,
     OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, TRANSPARENT,
@@ -26,40 +27,80 @@ use windows::Win32::System::Registry::{
     RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
     HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_SZ,
 };
+use windows::Win32::UI::Controls::Dialogs::{ChooseColorW, CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW};
 use windows::Win32::UI::Controls::{
     InitCommonControlsEx, DRAWITEMSTRUCT, ICC_BAR_CLASSES, INITCOMMONCONTROLSEX, TBM_SETPOS,
     TBM_SETRANGE, TBS_HORZ, TBS_NOTICKS, TRACKBAR_CLASSW,
 };
-const TBM_GETPOS: u32 = 0x0400;
-const EM_REPLACESEL: u32 = 0x00C2;
-use windows::Win32::UI::Controls::Dialogs::{ChooseColorW, CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetDlgItem, GetMessageW,
     GetWindowTextW, KillTimer, PostQuitMessage, RegisterClassW, SendMessageW, SetTimer,
-    SetWindowTextW, ShowWindow, TranslateMessage, BM_GETCHECK, BM_SETCHECK, BN_CLICKED,
-    BS_AUTOCHECKBOX, BS_OWNERDRAW, CBN_SELCHANGE, CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL,
-    CBS_DROPDOWNLIST, EN_CHANGE, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE,
-    HMENU, MSG, SW_HIDE, SW_SHOW, WINDOW_STYLE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT,
-    WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DRAWITEM, WM_HSCROLL, WM_PAINT,
-    WM_SETFONT, WM_TIMER, WNDCLASSW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_MINIMIZEBOX, WS_SYSMENU,
-    WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    SetWindowTextW, ShowWindow, TranslateMessage, BN_CLICKED, BS_OWNERDRAW, CBN_SELCHANGE,
+    CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL, CBS_DROPDOWNLIST, EN_CHANGE, ES_AUTOHSCROLL,
+    ES_AUTOVSCROLL, ES_MULTILINE, HMENU, MSG, SW_HIDE, SW_SHOW, WINDOW_STYLE, WM_COMMAND,
+    WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY,
+    WM_DRAWITEM, WM_HSCROLL, WM_PAINT, WM_SETFONT, WM_TIMER, WNDCLASSW, WS_BORDER, WS_CAPTION,
+    WS_CHILD, WS_MINIMIZEBOX, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 
-// Dark Modern Palette (COLORREF = 0x00BBGGRR)
+const TBM_GETPOS: u32 = 0x0400;
+const EM_REPLACESEL: u32 = 0x00C2;
+
 const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
     COLORREF((r as u32) | ((g as u32) << 8) | ((b as u32) << 16))
 }
 
-const C_BG_MAIN: COLORREF = rgb(18, 22, 30);
-const C_BG_SIDEBAR: COLORREF = rgb(13, 17, 24);
-const C_BG_INPUT: COLORREF = rgb(26, 33, 46);
-const C_BG_BTN: COLORREF = rgb(34, 43, 58);
-const C_BG_NAV_ACT: COLORREF = rgb(32, 44, 64);
-const C_BORDER: COLORREF = rgb(48, 60, 80);
-const C_ACCENT: COLORREF = rgb(92, 168, 255);
-const C_SUCCESS: COLORREF = rgb(125, 224, 152);
-const C_TEXT: COLORREF = rgb(232, 238, 248);
-const C_DIM: COLORREF = rgb(148, 163, 184);
+#[derive(Clone, Copy)]
+struct FluentPalette {
+    bg_main: COLORREF,
+    bg_sidebar: COLORREF,
+    bg_card: COLORREF,
+    bg_input: COLORREF,
+    bg_btn: COLORREF,
+    bg_nav_act: COLORREF,
+    border: COLORREF,
+    accent: COLORREF,
+    accent_text: COLORREF,
+    success: COLORREF,
+    text: COLORREF,
+    dim: COLORREF,
+    toggle_off_track: COLORREF,
+    toggle_off_thumb: COLORREF,
+}
+
+const DARK_PAL: FluentPalette = FluentPalette {
+    bg_main: rgb(25, 28, 34),
+    bg_sidebar: rgb(20, 23, 29),
+    bg_card: rgb(35, 40, 49),
+    bg_input: rgb(28, 33, 42),
+    bg_btn: rgb(46, 53, 66),
+    bg_nav_act: rgb(42, 50, 65),
+    border: rgb(56, 64, 80),
+    accent: rgb(96, 205, 255),
+    accent_text: rgb(14, 18, 26),
+    success: rgb(125, 224, 152),
+    text: rgb(242, 245, 250),
+    dim: rgb(154, 166, 186),
+    toggle_off_track: rgb(58, 66, 82),
+    toggle_off_thumb: rgb(188, 198, 214),
+};
+
+const LIGHT_PAL: FluentPalette = FluentPalette {
+    bg_main: rgb(243, 244, 247),
+    bg_sidebar: rgb(234, 237, 242),
+    bg_card: rgb(255, 255, 255),
+    bg_input: rgb(250, 251, 253),
+    bg_btn: rgb(244, 246, 249),
+    bg_nav_act: rgb(222, 230, 242),
+    border: rgb(218, 222, 230),
+    accent: rgb(0, 103, 192),
+    accent_text: rgb(255, 255, 255),
+    success: rgb(16, 124, 65),
+    text: rgb(26, 29, 36),
+    dim: rgb(96, 106, 122),
+    toggle_off_track: rgb(196, 202, 212),
+    toggle_off_thumb: rgb(96, 106, 122),
+};
 
 // Navigation buttons (6 tabs: 100..=105)
 const ID_NAV_BASE: i32 = 100;
@@ -106,18 +147,8 @@ const ID_ICON_EX_MULTI: i32 = 353;
 const ID_ICON_EX_RAINBOW: i32 = 354;
 const ID_ICON_EX_CANVAS: i32 = 355;
 const ID_ICON_CLEAR: i32 = 356;
-const ID_SYM_BASE: i32 = 800; // 800..824 (24 ASCII art symbol buttons)
-const ID_VAR_BASE: i32 = 840; // 840..850 (10 dynamic component token buttons)
-
-const ASCII_SYMBOLS: [&str; 24] = [
-    "█", "▓", "▒", "░", "▀", "▄", "▌", "▐", "■", "◆", "●", "★",
-    "◢", "◣", "◤", "◥", "┌", "┐", "└", "┘", "─", "│", "╱", "╲",
-];
-
-const CANVAS_VARS: [&str; 10] = [
-    "{OS}", "{HOST}", "{KERNEL}", "{CPU}", "{GPU}",
-    "{MEM}", "{DISK}", "{SHELL}", "{UPTIME}", "{IP}",
-];
+const ID_SYM_BASE: i32 = 800; // 800..824
+const ID_VAR_BASE: i32 = 840; // 840..850
 
 // Tab 3: Clocks & Audio
 const ID_CLOCK_CHK: i32 = 401;
@@ -161,9 +192,10 @@ const ID_NOTE_L_EDIT: i32 = 510;
 const ID_NR_TITLE_EDIT: i32 = 511;
 const ID_NOTE_R_EDIT: i32 = 512;
 
-// Tab 4: Theme & System
+// Tab 5: Theme & System
 const ID_THEME_COMBO: i32 = 601;
-const ID_COL_BASE: i32 = 610; // 610..=619 (10 color swatches)
+const ID_CONSOLE_THEME_COMBO: i32 = 602;
+const ID_COL_BASE: i32 = 610; // 610..620
 const ID_REFRESH_SLIDER: i32 = 620;
 const ID_REFRESH_VAL: i32 = 621;
 const ID_STARTUP_CHK: i32 = 622;
@@ -186,28 +218,155 @@ const NAV_TITLES: [&str; NAV_COUNT] = [
     "配色与系统",
 ];
 
+const NAV_GLYPHS: [&str; NAV_COUNT] = [
+    "\u{E790}", "\u{E770}", "\u{E70F}", "\u{E823}", "\u{E74C}", "\u{E713}",
+];
+
+const PAGE_TITLES: [&str; NAV_COUNT] = [
+    "外观与背景",
+    "ScreenFetch 硬件信息",
+    "自定义图标与全框自由画布",
+    "时钟、倒计时与音频",
+    "桌面组件开关与便签",
+    "配色主题与系统",
+];
+
 const COLOR_LABELS: [&str; 10] = [
     "正文", "高亮", "暗字", "强调", "青色", "主色", "警告", "高载", "网络", "音频",
 ];
 
-struct Brushes {
+const ASCII_SYMBOLS: [&str; 24] = [
+    "█", "▓", "▒", "░", "▀", "▄", "▌", "▐", "■", "◆", "●", "★", "◢", "◣", "◤", "◥", "┌", "┐", "└",
+    "┘", "─", "│", "╱", "╲",
+];
+
+const CANVAS_VARS: [&str; 10] = [
+    "{OS}", "{HOST}", "{KERNEL}", "{CPU}", "{GPU}", "{MEM}", "{DISK}", "{SHELL}", "{UPTIME}", "{IP}",
+];
+
+struct ThemeBrushes {
     bg_main: HBRUSH,
     bg_sidebar: HBRUSH,
+    bg_card: HBRUSH,
     bg_input: HBRUSH,
+}
+
+struct UiResources {
+    dark: ThemeBrushes,
+    light: ThemeBrushes,
+    font_title: HFONT,
     font_ui: HFONT,
     font_bold: HFONT,
     font_small: HFONT,
     font_mono: HFONT,
+    font_icon: HFONT,
 }
-unsafe impl Send for Brushes {}
-unsafe impl Sync for Brushes {}
+unsafe impl Send for UiResources {}
+unsafe impl Sync for UiResources {}
 
 static CFG_STATE: OnceLock<Mutex<AppConfig>> = OnceLock::new();
 static TAB_CTRLS: OnceLock<Mutex<Vec<(usize, isize)>>> = OnceLock::new();
-static BRUSHES: OnceLock<Brushes> = OnceLock::new();
+static ALL_THEMED_CTRLS: OnceLock<Mutex<Vec<(isize, u8)>>> = OnceLock::new(); // (hwnd, kind: 1=combo, 2=edit/slider)
+static TOGGLE_STATES: OnceLock<Mutex<HashMap<i32, bool>>> = OnceLock::new();
+static RES: OnceLock<UiResources> = OnceLock::new();
 static ACTIVE_TAB: AtomicUsize = AtomicUsize::new(0);
 static UI_READY: AtomicBool = AtomicBool::new(false);
+static IS_DARK: AtomicBool = AtomicBool::new(true);
 static CUSTOM_COLORS: OnceLock<Mutex<[COLORREF; 16]>> = OnceLock::new();
+
+fn cur_pal() -> FluentPalette {
+    if IS_DARK.load(Ordering::SeqCst) {
+        DARK_PAL
+    } else {
+        LIGHT_PAL
+    }
+}
+
+fn cur_brushes() -> Option<&'static ThemeBrushes> {
+    let r = RES.get()?;
+    Some(if IS_DARK.load(Ordering::SeqCst) {
+        &r.dark
+    } else {
+        &r.light
+    })
+}
+
+fn detect_system_dark_mode() -> bool {
+    unsafe {
+        let mut hkey = HKEY::default();
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+            0,
+            KEY_READ,
+            &mut hkey,
+        )
+        .is_ok()
+        {
+            let mut val: u32 = 0;
+            let mut sz: u32 = size_of::<u32>() as u32;
+            let ok = RegQueryValueExW(
+                hkey,
+                w!("AppsUseLightTheme"),
+                None,
+                None,
+                Some(&mut val as *mut u32 as *mut u8),
+                Some(&mut sz),
+            )
+            .is_ok();
+            let _ = RegCloseKey(hkey);
+            if ok {
+                return val == 0;
+            }
+        }
+    }
+    true
+}
+
+fn resolve_is_dark(mode: &str) -> bool {
+    match mode {
+        "dark" => true,
+        "light" => false,
+        _ => detect_system_dark_mode(),
+    }
+}
+
+fn is_toggle_id(id: i32) -> bool {
+    matches!(
+        id,
+        ID_ACRYLIC_CHK
+            | ID_VHS_CHK
+            | ID_SF_OS_CHK
+            | ID_SF_HOST_CHK
+            | ID_SF_KERN_CHK
+            | ID_SF_CPU_CHK
+            | ID_SF_GPU_CHK
+            | ID_SF_MEM_CHK
+            | ID_SF_DISK_CHK
+            | ID_SF_SHELL_CHK
+            | ID_CLOCK_CHK
+            | ID_CLOCK_12H_CHK
+            | ID_CLK0_CHK
+            | ID_CLK1_CHK
+            | ID_CLK2_CHK
+            | ID_TMR0_CHK
+            | ID_TMR1_CHK
+            | ID_AUDIO_CHK
+            | ID_TOPBAR_CHK
+            | ID_SF_MOD_CHK
+            | ID_MOD_CLOCK_CHK
+            | ID_MOD_AUDIO_CHK
+            | ID_CPU_CHK
+            | ID_GPU_CHK
+            | ID_APPS_CHK
+            | ID_MEM_CHK
+            | ID_NET_CHK
+            | ID_NL_CHK
+            | ID_NR_CHK
+            | ID_STARTUP_CHK
+            | ID_LIVE_CHK
+    )
+}
 
 fn is_startup_enabled() -> bool {
     unsafe {
@@ -261,15 +420,12 @@ fn set_startup_enabled(enable: bool) -> bool {
     false
 }
 
-/// Enables Windows 10/11 undocumented native Dark Mode in uxtheme.dll (used by Notepad++, Everything, etc.)
-unsafe fn enable_app_dark_mode() {
+unsafe fn set_uxtheme_app_mode(dark: bool) {
     if let Ok(ux) = LoadLibraryW(w!("uxtheme.dll")) {
-        // Ordinal 135: SetPreferredAppMode(2 = ForceDark)
         if let Some(p) = GetProcAddress(ux, PCSTR(135usize as *const u8)) {
             let func: unsafe extern "system" fn(i32) -> i32 = std::mem::transmute(p);
-            let _ = func(2);
+            let _ = func(if dark { 2 } else { 3 }); // 2=ForceDark, 3=ForceLight
         }
-        // Ordinal 136: FlushMenuThemes()
         if let Some(p) = GetProcAddress(ux, PCSTR(136usize as *const u8)) {
             let func: unsafe extern "system" fn() = std::mem::transmute(p);
             func();
@@ -277,12 +433,11 @@ unsafe fn enable_app_dark_mode() {
     }
 }
 
-unsafe fn allow_dark_mode_for_window(hwnd: HWND) {
+unsafe fn allow_dark_mode_for_window(hwnd: HWND, dark: bool) {
     if let Ok(ux) = LoadLibraryW(w!("uxtheme.dll")) {
-        // Ordinal 133: AllowDarkModeForWindow(hwnd, true)
         if let Some(p) = GetProcAddress(ux, PCSTR(133usize as *const u8)) {
             let func: unsafe extern "system" fn(HWND, BOOL) -> BOOL = std::mem::transmute(p);
-            let _ = func(hwnd, BOOL(1));
+            let _ = func(hwnd, BOOL(if dark { 1 } else { 0 }));
         }
     }
 }
@@ -295,6 +450,37 @@ unsafe fn set_window_theme(hwnd: HWND, subapp: PCWSTR) {
             let _ = func(hwnd, subapp, PCWSTR::null());
         }
     }
+}
+
+unsafe fn apply_console_theme_live(hwnd: HWND, mode: &str) {
+    let dark = resolve_is_dark(mode);
+    IS_DARK.store(dark, Ordering::SeqCst);
+    set_uxtheme_app_mode(dark);
+    allow_dark_mode_for_window(hwnd, dark);
+
+    let d_val: i32 = if dark { 1 } else { 0 };
+    let _ = DwmSetWindowAttribute(
+        hwnd,
+        DWMWA_USE_IMMERSIVE_DARK_MODE,
+        &d_val as *const i32 as *const c_void,
+        size_of::<i32>() as u32,
+    );
+
+    if let Some(m) = ALL_THEMED_CTRLS.get() {
+        if let Ok(list) = m.lock() {
+            for &(raw, kind) in list.iter() {
+                let h = HWND(raw as *mut c_void);
+                let theme = match (dark, kind) {
+                    (true, 1) => w!("DarkMode_CFD"),
+                    (true, _) => w!("DarkMode_Explorer"),
+                    (false, _) => w!("Explorer"),
+                };
+                set_window_theme(h, theme);
+                let _ = InvalidateRect(h, None, true);
+            }
+        }
+    }
+    let _ = InvalidateRect(hwnd, None, true);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -333,16 +519,28 @@ unsafe fn mk_ctrl(
     )
     .unwrap_or_default();
     let _ = SendMessageW(hwnd, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
-    // Apply native Windows 11 Dark Mode UxTheme to standard ComCtl32 v6 controls (zero owner-draw!)
     if let Ok(cls_str) = cls.to_string() {
         let up = cls_str.to_ascii_uppercase();
-        if up == "COMBOBOX" {
-            set_window_theme(hwnd, w!("DarkMode_CFD"));
-        } else if up == "EDIT"
-            || up == "MSCTLS_TRACKBAR32"
-            || (up == "BUTTON" && (style & BS_AUTOCHECKBOX as u32) != 0)
-        {
-            set_window_theme(hwnd, w!("DarkMode_Explorer"));
+        let kind = if up == "COMBOBOX" {
+            1u8
+        } else if up == "EDIT" || up == "MSCTLS_TRACKBAR32" {
+            2u8
+        } else {
+            0u8
+        };
+        if kind != 0 {
+            let dark = IS_DARK.load(Ordering::SeqCst);
+            let theme = match (dark, kind) {
+                (true, 1) => w!("DarkMode_CFD"),
+                (true, _) => w!("DarkMode_Explorer"),
+                (false, _) => w!("Explorer"),
+            };
+            set_window_theme(hwnd, theme);
+            if let Some(m) = ALL_THEMED_CTRLS.get() {
+                if let Ok(mut list) = m.lock() {
+                    list.push((hwnd.0 as isize, kind));
+                }
+            }
         }
     }
     if let Some(t) = tab {
@@ -353,6 +551,32 @@ unsafe fn mk_ctrl(
         }
     }
     hwnd
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn mk_toggle(
+    parent: HWND,
+    tab: Option<usize>,
+    label: &str,
+    x: i32,
+    y: i32,
+    w: i32,
+    id: i32,
+    font: HFONT,
+) -> HWND {
+    mk_ctrl(
+        parent,
+        tab,
+        w!("BUTTON"),
+        label,
+        BS_OWNERDRAW as u32 | WS_TABSTOP.0,
+        x,
+        y,
+        w,
+        24,
+        id,
+        font,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -411,16 +635,22 @@ unsafe fn set_text(parent: HWND, id: i32, s: &str) {
     }
 }
 
-unsafe fn is_checked(parent: HWND, id: i32) -> bool {
-    if let Ok(h) = GetDlgItem(parent, id) {
-        return SendMessageW(h, BM_GETCHECK, WPARAM(0), LPARAM(0)).0 == 1;
-    }
-    false
+fn is_checked(id: i32) -> bool {
+    TOGGLE_STATES
+        .get()
+        .and_then(|m| m.lock().ok())
+        .and_then(|g| g.get(&id).copied())
+        .unwrap_or(false)
 }
 
 unsafe fn set_checked(parent: HWND, id: i32, v: bool) {
+    if let Some(m) = TOGGLE_STATES.get() {
+        if let Ok(mut g) = m.lock() {
+            g.insert(id, v);
+        }
+    }
     if let Ok(h) = GetDlgItem(parent, id) {
-        let _ = SendMessageW(h, BM_SETCHECK, WPARAM(if v { 1 } else { 0 }), LPARAM(0));
+        let _ = InvalidateRect(h, None, true);
     }
 }
 
@@ -551,7 +781,7 @@ unsafe fn populate_ui_from_cfg(hwnd: HWND, cfg: &AppConfig) {
     );
     set_checked(hwnd, ID_VHS_CHK, cfg.vhs_scanlines);
 
-    // Tab 1 & Tab 2 (Logo preset synced in both combos)
+    // Tab 1 & Tab 2
     let logo_idx = match cfg.screenfetch.logo_preset.as_str() {
         "arch" => 1,
         "minimal" => 2,
@@ -582,7 +812,7 @@ unsafe fn populate_ui_from_cfg(hwnd: HWND, cfg: &AppConfig) {
     set_text(hwnd, ID_CPU_OVR_EDIT, &cfg.screenfetch.cpu_override);
     set_text(hwnd, ID_GPU_OVR_EDIT, &cfg.screenfetch.gpu_override);
 
-    // Tab 2
+    // Tab 3
     set_checked(hwnd, ID_CLOCK_CHK, cfg.clocks.show);
     set_checked(hwnd, ID_CLOCK_12H_CHK, cfg.clocks.use_12h);
     let clk_ids = [
@@ -621,7 +851,7 @@ unsafe fn populate_ui_from_cfg(hwnd: HWND, cfg: &AppConfig) {
     set_slider(hwnd, ID_AUDIO_SENS_SLIDER, sens.clamp(30, 300));
     set_text(hwnd, ID_AUDIO_SENS_VAL, &format!("{:.2}x", sens as f32 / 100.0));
 
-    // Tab 4 (All 11 individual module switches + Top bar center mode)
+    // Tab 4
     set_combo(
         hwnd,
         ID_TOPBAR_CENTER_COMBO,
@@ -652,7 +882,7 @@ unsafe fn populate_ui_from_cfg(hwnd: HWND, cfg: &AppConfig) {
     set_text(hwnd, ID_NR_TITLE_EDIT, &cfg.note_right.title);
     set_text(hwnd, ID_NOTE_R_EDIT, &cfg.note_right.content.replace('\n', "\r\n"));
 
-    // Tab 4
+    // Tab 5
     set_combo(
         hwnd,
         ID_THEME_COMBO,
@@ -662,6 +892,15 @@ unsafe fn populate_ui_from_cfg(hwnd: HWND, cfg: &AppConfig) {
             "gruvbox" => 3,
             "aperture" => 4,
             "custom" => 5,
+            _ => 0,
+        },
+    );
+    set_combo(
+        hwnd,
+        ID_CONSOLE_THEME_COMBO,
+        match cfg.appearance.console_theme.as_str() {
+            "dark" => 1,
+            "light" => 2,
             _ => 0,
         },
     );
@@ -681,7 +920,6 @@ unsafe fn populate_ui_from_cfg(hwnd: HWND, cfg: &AppConfig) {
 unsafe fn apply_and_save(hwnd: HWND, reason: &str) {
     if let Some(lock) = CFG_STATE.get() {
         if let Ok(mut cfg) = lock.lock() {
-            // Tab 0
             cfg.appearance.bg_source = match combo_idx(hwnd, ID_BG_COMBO) {
                 0 => "wallpaper_engine",
                 1 => "image",
@@ -689,7 +927,7 @@ unsafe fn apply_and_save(hwnd: HWND, reason: &str) {
             }
             .into();
             cfg.appearance.wallpaper_path = get_text(hwnd, ID_IMG_EDIT).trim().into();
-            cfg.appearance.acrylic_enabled = is_checked(hwnd, ID_ACRYLIC_CHK);
+            cfg.appearance.acrylic_enabled = is_checked(ID_ACRYLIC_CHK);
             cfg.appearance.acrylic_scope = match combo_idx(hwnd, ID_SCOPE_COMBO) {
                 0 => "fullscreen",
                 _ => "modules",
@@ -708,9 +946,14 @@ unsafe fn apply_and_save(hwnd: HWND, reason: &str) {
                 _ => "CascadiaMono",
             }
             .into();
-            cfg.vhs_scanlines = is_checked(hwnd, ID_VHS_CHK);
+            cfg.appearance.console_theme = match combo_idx(hwnd, ID_CONSOLE_THEME_COMBO) {
+                1 => "dark",
+                2 => "light",
+                _ => "system",
+            }
+            .into();
+            cfg.vhs_scanlines = is_checked(ID_VHS_CHK);
 
-            // Tab 1 & Tab 2
             cfg.screenfetch.logo_preset = match combo_idx(hwnd, ID_LOGO_COMBO) {
                 1 => "arch",
                 2 => "minimal",
@@ -721,14 +964,14 @@ unsafe fn apply_and_save(hwnd: HWND, reason: &str) {
             }
             .into();
             cfg.screenfetch.custom_logo = get_text(hwnd, ID_ICON_EDIT).replace("\r\n", "\n");
-            cfg.screenfetch.show_os = is_checked(hwnd, ID_SF_OS_CHK);
-            cfg.screenfetch.show_host = is_checked(hwnd, ID_SF_HOST_CHK);
-            cfg.screenfetch.show_kernel = is_checked(hwnd, ID_SF_KERN_CHK);
-            cfg.screenfetch.show_cpu = is_checked(hwnd, ID_SF_CPU_CHK);
-            cfg.screenfetch.show_gpu = is_checked(hwnd, ID_SF_GPU_CHK);
-            cfg.screenfetch.show_memory = is_checked(hwnd, ID_SF_MEM_CHK);
-            cfg.screenfetch.show_disk = is_checked(hwnd, ID_SF_DISK_CHK);
-            cfg.screenfetch.show_shell = is_checked(hwnd, ID_SF_SHELL_CHK);
+            cfg.screenfetch.show_os = is_checked(ID_SF_OS_CHK);
+            cfg.screenfetch.show_host = is_checked(ID_SF_HOST_CHK);
+            cfg.screenfetch.show_kernel = is_checked(ID_SF_KERN_CHK);
+            cfg.screenfetch.show_cpu = is_checked(ID_SF_CPU_CHK);
+            cfg.screenfetch.show_gpu = is_checked(ID_SF_GPU_CHK);
+            cfg.screenfetch.show_memory = is_checked(ID_SF_MEM_CHK);
+            cfg.screenfetch.show_disk = is_checked(ID_SF_DISK_CHK);
+            cfg.screenfetch.show_shell = is_checked(ID_SF_SHELL_CHK);
             let dl = get_text(hwnd, ID_DISK_EDIT).trim().to_string();
             if !dl.is_empty() {
                 cfg.screenfetch.disk_letter = dl;
@@ -739,9 +982,8 @@ unsafe fn apply_and_save(hwnd: HWND, reason: &str) {
             cfg.screenfetch.cpu_override = get_text(hwnd, ID_CPU_OVR_EDIT).trim().into();
             cfg.screenfetch.gpu_override = get_text(hwnd, ID_GPU_OVR_EDIT).trim().into();
 
-            // Tab 2
-            cfg.clocks.show = is_checked(hwnd, ID_CLOCK_CHK);
-            cfg.clocks.use_12h = is_checked(hwnd, ID_CLOCK_12H_CHK);
+            cfg.clocks.show = is_checked(ID_CLOCK_CHK);
+            cfg.clocks.use_12h = is_checked(ID_CLOCK_12H_CHK);
             let clk_ids = [
                 (ID_CLK0_CHK, ID_CLK0_LBL, ID_CLK0_OFF),
                 (ID_CLK1_CHK, ID_CLK1_LBL, ID_CLK1_OFF),
@@ -755,7 +997,7 @@ unsafe fn apply_and_save(hwnd: HWND, reason: &str) {
                     new_clks.push(ClockItem {
                         label: lbl,
                         utc_offset_hours: off.clamp(-12.0, 14.0),
-                        enabled: is_checked(hwnd, c_id),
+                        enabled: is_checked(c_id),
                     });
                 }
             }
@@ -774,16 +1016,15 @@ unsafe fn apply_and_save(hwnd: HWND, reason: &str) {
                     new_tmrs.push(TimerItem {
                         label: lbl,
                         date: dt,
-                        enabled: is_checked(hwnd, c_id),
+                        enabled: is_checked(c_id),
                     });
                 }
             }
             cfg.timers = new_tmrs;
-            cfg.audio.show = is_checked(hwnd, ID_AUDIO_CHK);
+            cfg.audio.show = is_checked(ID_AUDIO_CHK);
             cfg.audio.sensitivity =
                 (slider_pos(hwnd, ID_AUDIO_SENS_SLIDER) as f32 / 100.0).clamp(0.3, 3.0);
 
-            // Tab 4 (All 11 individual module switches + Top bar center mode)
             cfg.modules.top_bar_center_mode = match combo_idx(hwnd, ID_TOPBAR_CENTER_COMBO) {
                 1 => "music",
                 2 => "calendar",
@@ -793,31 +1034,30 @@ unsafe fn apply_and_save(hwnd: HWND, reason: &str) {
                 _ => "auto",
             }
             .into();
-            cfg.modules.show_top_bar = is_checked(hwnd, ID_TOPBAR_CHK);
-            cfg.modules.show_screenfetch = is_checked(hwnd, ID_SF_MOD_CHK);
-            cfg.modules.show_cpu = is_checked(hwnd, ID_CPU_CHK);
-            cfg.modules.show_gpu = is_checked(hwnd, ID_GPU_CHK);
-            cfg.modules.show_apps = is_checked(hwnd, ID_APPS_CHK);
-            cfg.modules.show_mem = is_checked(hwnd, ID_MEM_CHK);
-            cfg.modules.show_net = is_checked(hwnd, ID_NET_CHK);
+            cfg.modules.show_top_bar = is_checked(ID_TOPBAR_CHK);
+            cfg.modules.show_screenfetch = is_checked(ID_SF_MOD_CHK);
+            cfg.modules.show_cpu = is_checked(ID_CPU_CHK);
+            cfg.modules.show_gpu = is_checked(ID_GPU_CHK);
+            cfg.modules.show_apps = is_checked(ID_APPS_CHK);
+            cfg.modules.show_mem = is_checked(ID_MEM_CHK);
+            cfg.modules.show_net = is_checked(ID_NET_CHK);
             if let Ok(v) = get_text(hwnd, ID_MAX_APPS_EDIT).trim().parse::<usize>() {
                 cfg.modules.max_apps = v.clamp(1, 10);
             }
             cfg.modules.net_interface_filter = get_text(hwnd, ID_NET_FLT_EDIT).trim().into();
-            cfg.note_left.show = is_checked(hwnd, ID_NL_CHK);
+            cfg.note_left.show = is_checked(ID_NL_CHK);
             let nlt = get_text(hwnd, ID_NL_TITLE_EDIT).trim().to_string();
             if !nlt.is_empty() {
                 cfg.note_left.title = nlt;
             }
             cfg.note_left.content = get_text(hwnd, ID_NOTE_L_EDIT).replace("\r\n", "\n");
-            cfg.note_right.show = is_checked(hwnd, ID_NR_CHK);
+            cfg.note_right.show = is_checked(ID_NR_CHK);
             let nrt = get_text(hwnd, ID_NR_TITLE_EDIT).trim().to_string();
             if !nrt.is_empty() {
                 cfg.note_right.title = nrt;
             }
             cfg.note_right.content = get_text(hwnd, ID_NOTE_R_EDIT).replace("\r\n", "\n");
 
-            // Tab 4
             let ref_ms = (slider_pos(hwnd, ID_REFRESH_SLIDER) as u64).clamp(500, 3000);
             cfg.refresh_ms = (ref_ms / 50) * 50;
 
@@ -830,40 +1070,75 @@ unsafe fn apply_and_save(hwnd: HWND, reason: &str) {
     }
 }
 
+unsafe fn draw_card(hdc: HDC, l: i32, t: i32, r: i32, b: i32, pal: FluentPalette) {
+    let pen = CreatePen(PS_SOLID, 1, pal.border);
+    let fill = CreateSolidBrush(pal.bg_card);
+    let old_p = SelectObject(hdc, pen);
+    let old_b = SelectObject(hdc, fill);
+    let _ = RoundRect(hdc, l, t, r, b, 12, 12);
+    SelectObject(hdc, old_p);
+    SelectObject(hdc, old_b);
+    let _ = DeleteObject(pen);
+    let _ = DeleteObject(fill);
+}
+
 unsafe fn draw_owner_button(dis: &DRAWITEMSTRUCT) {
     let hdc: HDC = dis.hDC;
     let rc = dis.rcItem;
     let id = dis.CtlID as i32;
-    let Some(br) = BRUSHES.get() else { return };
+    let Some(res) = RES.get() else { return };
+    let pal = cur_pal();
 
     let _ = SetBkMode(hdc, TRANSPARENT);
 
-    // 1. Sidebar Nav Buttons
+    // 1. Fluent Sidebar Nav Buttons (rounded pill + Segoe Fluent Icon + left accent bar)
     if (ID_NAV_BASE..ID_NAV_BASE + NAV_COUNT as i32).contains(&id) {
         let idx = (id - ID_NAV_BASE) as usize;
         let active = ACTIVE_TAB.load(Ordering::SeqCst) == idx;
-        let bg = CreateSolidBrush(if active { C_BG_NAV_ACT } else { C_BG_SIDEBAR });
+        let bg = CreateSolidBrush(pal.bg_sidebar);
         let _ = FillRect(hdc, &rc, bg);
         let _ = DeleteObject(bg);
 
         if active {
-            let bar = RECT {
-                left: rc.left,
-                top: rc.top + 6,
-                right: rc.left + 3,
-                bottom: rc.bottom - 6,
-            };
-            let ab = CreateSolidBrush(C_ACCENT);
-            let _ = FillRect(hdc, &bar, ab);
-            let _ = DeleteObject(ab);
+            let pen = CreatePen(PS_SOLID, 1, pal.bg_nav_act);
+            let fill = CreateSolidBrush(pal.bg_nav_act);
+            let op = SelectObject(hdc, pen);
+            let ob = SelectObject(hdc, fill);
+            let _ = RoundRect(hdc, rc.left + 8, rc.top + 2, rc.right - 8, rc.bottom - 2, 8, 8);
+            SelectObject(hdc, op);
+            SelectObject(hdc, ob);
+            let _ = DeleteObject(pen);
+            let _ = DeleteObject(fill);
+
+            let bar_pen = CreatePen(PS_SOLID, 1, pal.accent);
+            let bar_fill = CreateSolidBrush(pal.accent);
+            let op2 = SelectObject(hdc, bar_pen);
+            let ob2 = SelectObject(hdc, bar_fill);
+            let _ = RoundRect(hdc, rc.left + 9, rc.top + 10, rc.left + 13, rc.bottom - 10, 4, 4);
+            SelectObject(hdc, op2);
+            SelectObject(hdc, ob2);
+            let _ = DeleteObject(bar_pen);
+            let _ = DeleteObject(bar_fill);
         }
 
-        SelectObject(hdc, if active { br.font_bold } else { br.font_ui });
-        SetTextColor(hdc, if active { C_TEXT } else { C_DIM });
-        let mut tr = RECT {
-            left: rc.left + 16,
+        // Fluent Icon Glyph
+        SelectObject(hdc, res.font_icon);
+        SetTextColor(hdc, if active { pal.accent } else { pal.dim });
+        let mut ir = RECT {
+            left: rc.left + 20,
             top: rc.top,
-            right: rc.right - 8,
+            right: rc.left + 44,
+            bottom: rc.bottom,
+        };
+        let mut glyph: Vec<u16> = NAV_GLYPHS[idx].encode_utf16().collect();
+        let _ = DrawTextW(hdc, &mut glyph, &mut ir, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+        SelectObject(hdc, if active { res.font_bold } else { res.font_ui });
+        SetTextColor(hdc, if active { pal.text } else { pal.dim });
+        let mut tr = RECT {
+            left: rc.left + 48,
+            top: rc.top,
+            right: rc.right - 10,
             bottom: rc.bottom,
         };
         let mut wide: Vec<u16> = NAV_TITLES[idx].encode_utf16().collect();
@@ -871,7 +1146,67 @@ unsafe fn draw_owner_button(dis: &DRAWITEMSTRUCT) {
         return;
     }
 
-    // 2. Color Swatch Buttons
+    // 2. Fluent Pill ToggleSwitch (replaces all Win32 checkboxes!)
+    if is_toggle_id(id) {
+        let on = is_checked(id);
+        let parent_bg = if id == ID_LIVE_CHK {
+            pal.bg_sidebar
+        } else {
+            pal.bg_card
+        };
+        let bg = CreateSolidBrush(parent_bg);
+        let _ = FillRect(hdc, &rc, bg);
+        let _ = DeleteObject(bg);
+
+        let cy = (rc.top + rc.bottom) / 2;
+        let pill_l = rc.left;
+        let pill_t = cy - 9;
+        let pill_r = pill_l + 34;
+        let pill_b = cy + 9;
+
+        let track_col = if on { pal.accent } else { pal.toggle_off_track };
+        let pen = CreatePen(PS_SOLID, 1, track_col);
+        let fill = CreateSolidBrush(if on { pal.accent } else { parent_bg });
+        let op = SelectObject(hdc, pen);
+        let ob = SelectObject(hdc, fill);
+        let _ = RoundRect(hdc, pill_l, pill_t, pill_r, pill_b, 18, 18);
+        SelectObject(hdc, op);
+        SelectObject(hdc, ob);
+        let _ = DeleteObject(pen);
+        let _ = DeleteObject(fill);
+
+        let thumb_col = if on { pal.accent_text } else { pal.toggle_off_thumb };
+        let tx = if on { pill_r - 15 } else { pill_l + 3 };
+        let t_pen = CreatePen(PS_SOLID, 1, thumb_col);
+        let t_br = CreateSolidBrush(thumb_col);
+        let op2 = SelectObject(hdc, t_pen);
+        let ob2 = SelectObject(hdc, t_br);
+        let _ = Ellipse(hdc, tx, cy - 6, tx + 12, cy + 6);
+        SelectObject(hdc, op2);
+        SelectObject(hdc, ob2);
+        let _ = DeleteObject(t_pen);
+        let _ = DeleteObject(t_br);
+
+        let mut buf = [0u16; 128];
+        let len = GetWindowTextW(dis.hwndItem, &mut buf);
+        SelectObject(hdc, res.font_ui);
+        SetTextColor(hdc, pal.text);
+        let mut tr = RECT {
+            left: pill_r + 8,
+            top: rc.top,
+            right: rc.right,
+            bottom: rc.bottom,
+        };
+        let _ = DrawTextW(
+            hdc,
+            &mut buf[..len as usize],
+            &mut tr,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+        );
+        return;
+    }
+
+    // 3. Color Swatch Buttons
     if (ID_COL_BASE..ID_COL_BASE + 10).contains(&id) {
         let idx = (id - ID_COL_BASE) as usize;
         let col = CFG_STATE
@@ -879,26 +1214,28 @@ unsafe fn draw_owner_button(dis: &DRAWITEMSTRUCT) {
             .and_then(|m| m.lock().ok())
             .map(|c| theme_color_get(&c.theme, idx))
             .unwrap_or([128, 128, 128]);
-        let bg = CreateSolidBrush(C_BG_INPUT);
-        let _ = FillRect(hdc, &rc, bg);
-        let _ = DeleteObject(bg);
+        let pen = CreatePen(PS_SOLID, 1, pal.border);
+        let fill = CreateSolidBrush(pal.bg_input);
+        let op = SelectObject(hdc, pen);
+        let ob = SelectObject(hdc, fill);
+        let _ = RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, 8, 8);
+        SelectObject(hdc, op);
+        SelectObject(hdc, ob);
+        let _ = DeleteObject(pen);
+        let _ = DeleteObject(fill);
 
-        let bdr = CreateSolidBrush(C_BORDER);
-        let _ = FrameRect(hdc, &rc, bdr);
-        let _ = DeleteObject(bdr);
-
-        let sw = RECT {
-            left: rc.left + 6,
-            top: rc.top + 6,
-            right: rc.left + 26,
-            bottom: rc.bottom - 6,
-        };
+        let sw_pen = CreatePen(PS_SOLID, 1, pal.border);
         let sw_br = CreateSolidBrush(rgb(col[0], col[1], col[2]));
-        let _ = FillRect(hdc, &sw, sw_br);
+        let op2 = SelectObject(hdc, sw_pen);
+        let ob2 = SelectObject(hdc, sw_br);
+        let _ = RoundRect(hdc, rc.left + 6, rc.top + 6, rc.left + 26, rc.bottom - 6, 6, 6);
+        SelectObject(hdc, op2);
+        SelectObject(hdc, ob2);
+        let _ = DeleteObject(sw_pen);
         let _ = DeleteObject(sw_br);
 
-        SelectObject(hdc, br.font_small);
-        SetTextColor(hdc, C_TEXT);
+        SelectObject(hdc, res.font_small);
+        SetTextColor(hdc, pal.text);
         let mut tr = RECT {
             left: rc.left + 32,
             top: rc.top,
@@ -910,63 +1247,63 @@ unsafe fn draw_owner_button(dis: &DRAWITEMSTRUCT) {
         return;
     }
 
-    // 2b. ASCII Symbol Quick-Insert Buttons
+    // 4. ASCII Symbol Quick-Insert Pills
     if (ID_SYM_BASE..ID_SYM_BASE + ASCII_SYMBOLS.len() as i32).contains(&id) {
         let idx = (id - ID_SYM_BASE) as usize;
-        let pen = CreatePen(PS_SOLID, 1, C_BORDER);
-        let fill = CreateSolidBrush(C_BG_INPUT);
-        let old_pen = SelectObject(hdc, pen);
-        let old_br = SelectObject(hdc, fill);
-        let _ = RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, 4, 4);
-        SelectObject(hdc, old_pen);
-        SelectObject(hdc, old_br);
+        let pen = CreatePen(PS_SOLID, 1, pal.border);
+        let fill = CreateSolidBrush(pal.bg_input);
+        let op = SelectObject(hdc, pen);
+        let ob = SelectObject(hdc, fill);
+        let _ = RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, 6, 6);
+        SelectObject(hdc, op);
+        SelectObject(hdc, ob);
         let _ = DeleteObject(pen);
         let _ = DeleteObject(fill);
-        SelectObject(hdc, br.font_mono);
-        SetTextColor(hdc, C_ACCENT);
+        SelectObject(hdc, res.font_mono);
+        SetTextColor(hdc, pal.accent);
         let mut tr = rc;
         let mut wide: Vec<u16> = ASCII_SYMBOLS[idx].encode_utf16().collect();
         let _ = DrawTextW(hdc, &mut wide, &mut tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         return;
     }
 
-    // 2c. Dynamic Component Variable Insert Buttons
+    // 5. Dynamic Component Variable Pills
     if (ID_VAR_BASE..ID_VAR_BASE + CANVAS_VARS.len() as i32).contains(&id) {
         let idx = (id - ID_VAR_BASE) as usize;
-        let pen = CreatePen(PS_SOLID, 1, C_BORDER);
-        let fill = CreateSolidBrush(C_BG_NAV_ACT);
-        let old_pen = SelectObject(hdc, pen);
-        let old_br = SelectObject(hdc, fill);
-        let _ = RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, 4, 4);
-        SelectObject(hdc, old_pen);
-        SelectObject(hdc, old_br);
+        let pen = CreatePen(PS_SOLID, 1, pal.border);
+        let fill = CreateSolidBrush(pal.bg_nav_act);
+        let op = SelectObject(hdc, pen);
+        let ob = SelectObject(hdc, fill);
+        let _ = RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, 6, 6);
+        SelectObject(hdc, op);
+        SelectObject(hdc, ob);
         let _ = DeleteObject(pen);
         let _ = DeleteObject(fill);
-        SelectObject(hdc, br.font_small);
-        SetTextColor(hdc, C_SUCCESS);
+        SelectObject(hdc, res.font_small);
+        SetTextColor(hdc, pal.success);
         let mut tr = rc;
         let mut wide: Vec<u16> = CANVAS_VARS[idx].encode_utf16().collect();
         let _ = DrawTextW(hdc, &mut wide, &mut tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         return;
     }
 
-    // 3. Modern Action Buttons
-    let is_primary = id == ID_SAVE_BTN;
-    let fill_col = if is_primary { C_ACCENT } else { C_BG_BTN };
-    let txt_col = if is_primary { rgb(14, 18, 26) } else { C_TEXT };
-    let pen = CreatePen(PS_SOLID, 1, if is_primary { C_ACCENT } else { C_BORDER });
+    // 6. Fluent Rounded Action Buttons
+    let is_primary = id == ID_SAVE_BTN || id == ID_ICON_EX_CANVAS;
+    let fill_col = if is_primary { pal.accent } else { pal.bg_btn };
+    let txt_col = if is_primary { pal.accent_text } else { pal.text };
+    let pen = CreatePen(PS_SOLID, 1, if is_primary { pal.accent } else { pal.border });
     let fill = CreateSolidBrush(fill_col);
-    let old_pen = SelectObject(hdc, pen);
-    let old_br = SelectObject(hdc, fill);
-    let _ = RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, 6, 6);
-    SelectObject(hdc, old_pen);
-    SelectObject(hdc, old_br);
+    let op = SelectObject(hdc, pen);
+    let ob = SelectObject(hdc, fill);
+    let _ = RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, 8, 8);
+    SelectObject(hdc, op);
+    SelectObject(hdc, ob);
     let _ = DeleteObject(pen);
     let _ = DeleteObject(fill);
 
     let mut buf = [0u16; 128];
     let len = GetWindowTextW(dis.hwndItem, &mut buf);
-    SelectObject(hdc, if is_primary { br.font_bold } else { br.font_ui });
+    SelectObject(hdc, if is_primary { res.font_bold } else { res.font_ui });
     SetTextColor(hdc, txt_col);
     let mut tr = rc;
     let _ = DrawTextW(
@@ -987,32 +1324,112 @@ unsafe extern "system" fn settings_wnd_proc(
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
             let hdc = BeginPaint(hwnd, &mut ps);
-            if let Some(br) = BRUSHES.get() {
-                // Sidebar background
+            if let (Some(res), Some(br)) = (RES.get(), cur_brushes()) {
+                let pal = cur_pal();
+                let full_rc = RECT {
+                    left: 0,
+                    top: 0,
+                    right: 820,
+                    bottom: 640,
+                };
+                let _ = FillRect(hdc, &full_rc, br.bg_main);
+
+                // Left sidebar
                 let sb_rc = RECT {
                     left: 0,
                     top: 0,
-                    right: 146,
-                    bottom: 600,
+                    right: 176,
+                    bottom: 640,
                 };
                 let _ = FillRect(hdc, &sb_rc, br.bg_sidebar);
 
-                // Bottom bar background
+                // Bottom bar
                 let bot_rc = RECT {
                     left: 0,
-                    top: 472,
-                    right: 720,
-                    bottom: 600,
+                    top: 518,
+                    right: 820,
+                    bottom: 640,
                 };
                 let _ = FillRect(hdc, &bot_rc, br.bg_sidebar);
 
+                // Sidebar brand header
+                let _ = SetBkMode(hdc, TRANSPARENT);
+                let b_pen = CreatePen(PS_SOLID, 1, pal.accent);
+                let b_br = CreateSolidBrush(pal.bg_card);
+                let op = SelectObject(hdc, b_pen);
+                let ob = SelectObject(hdc, b_br);
+                let _ = RoundRect(hdc, 16, 16, 42, 40, 6, 6);
+                SelectObject(hdc, op);
+                SelectObject(hdc, ob);
+                let _ = DeleteObject(b_pen);
+                let _ = DeleteObject(b_br);
+
+                SelectObject(hdc, res.font_mono);
+                SetTextColor(hdc, pal.success);
+                let mut br_rc = RECT { left: 16, top: 16, right: 42, bottom: 40 };
+                let mut logo_t: Vec<u16> = ">_".encode_utf16().collect();
+                let _ = DrawTextW(hdc, &mut logo_t, &mut br_rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+                SelectObject(hdc, res.font_bold);
+                SetTextColor(hdc, pal.text);
+                let mut title_rc = RECT { left: 50, top: 14, right: 168, bottom: 32 };
+                let mut app_t: Vec<u16> = "sf-btop 控制台".encode_utf16().collect();
+                let _ = DrawTextW(hdc, &mut app_t, &mut title_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+                SelectObject(hdc, res.font_small);
+                SetTextColor(hdc, pal.dim);
+                let mut ver_rc = RECT { left: 50, top: 30, right: 168, bottom: 46 };
+                let mut ver_t: Vec<u16> = "v0.3.0 · Fluent".encode_utf16().collect();
+                let _ = DrawTextW(hdc, &mut ver_t, &mut ver_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+                // Page header title
+                let tab = ACTIVE_TAB.load(Ordering::SeqCst).min(NAV_COUNT - 1);
+                SelectObject(hdc, res.font_title);
+                SetTextColor(hdc, pal.text);
+                let mut pt_rc = RECT { left: 198, top: 14, right: 740, bottom: 46 };
+                let mut pt_w: Vec<u16> = PAGE_TITLES[tab].encode_utf16().collect();
+                let _ = DrawTextW(hdc, &mut pt_w, &mut pt_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+                // Fluent rounded settings cards per active tab
+                match tab {
+                    0 => {
+                        draw_card(hdc, 196, 54, 728, 152, pal);
+                        draw_card(hdc, 196, 164, 728, 368, pal);
+                        draw_card(hdc, 196, 380, 728, 444, pal);
+                    }
+                    1 => {
+                        draw_card(hdc, 196, 54, 728, 110, pal);
+                        draw_card(hdc, 196, 122, 728, 224, pal);
+                        draw_card(hdc, 196, 236, 728, 496, pal);
+                    }
+                    2 => {
+                        draw_card(hdc, 196, 54, 728, 270, pal);
+                        draw_card(hdc, 196, 282, 728, 498, pal);
+                    }
+                    3 => {
+                        draw_card(hdc, 196, 54, 728, 240, pal);
+                        draw_card(hdc, 196, 252, 728, 366, pal);
+                        draw_card(hdc, 196, 378, 728, 476, pal);
+                    }
+                    4 => {
+                        draw_card(hdc, 196, 54, 728, 174, pal);
+                        draw_card(hdc, 196, 184, 728, 278, pal);
+                        draw_card(hdc, 196, 288, 728, 504, pal);
+                    }
+                    _ => {
+                        draw_card(hdc, 196, 54, 728, 234, pal);
+                        draw_card(hdc, 196, 246, 728, 412, pal);
+                        draw_card(hdc, 196, 424, 728, 490, pal);
+                    }
+                }
+
                 // Subtle divider lines
-                let pen = CreatePen(PS_SOLID, 1, C_BORDER);
+                let pen = CreatePen(PS_SOLID, 1, pal.border);
                 let old = SelectObject(hdc, pen);
-                let _ = MoveToEx(hdc, 146, 0, None);
-                let _ = LineTo(hdc, 146, 472);
-                let _ = MoveToEx(hdc, 0, 472, None);
-                let _ = LineTo(hdc, 720, 472);
+                let _ = MoveToEx(hdc, 176, 0, None);
+                let _ = LineTo(hdc, 176, 518);
+                let _ = MoveToEx(hdc, 0, 518, None);
+                let _ = LineTo(hdc, 820, 518);
                 SelectObject(hdc, old);
                 let _ = DeleteObject(pen);
             }
@@ -1022,24 +1439,26 @@ unsafe extern "system" fn settings_wnd_proc(
         WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
             let hdc = HDC(wparam.0 as *mut c_void);
             let ctrl = HWND(lparam.0 as *mut c_void);
-            if let Some(br) = BRUSHES.get() {
+            if let Some(br) = cur_brushes() {
+                let pal = cur_pal();
                 let is_status = GetDlgItem(hwnd, ID_STATUS_LBL).ok() == Some(ctrl);
                 let is_live = GetDlgItem(hwnd, ID_LIVE_CHK).ok() == Some(ctrl);
-                SetTextColor(hdc, if is_status { C_SUCCESS } else { C_TEXT });
+                SetTextColor(hdc, if is_status { pal.success } else { pal.text });
                 if is_status || is_live {
-                    SetBkColor(hdc, C_BG_SIDEBAR);
+                    SetBkColor(hdc, pal.bg_sidebar);
                     return LRESULT(br.bg_sidebar.0 as isize);
                 }
-                SetBkColor(hdc, C_BG_MAIN);
-                return LRESULT(br.bg_main.0 as isize);
+                SetBkColor(hdc, pal.bg_card);
+                return LRESULT(br.bg_card.0 as isize);
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
             let hdc = HDC(wparam.0 as *mut c_void);
-            if let Some(br) = BRUSHES.get() {
-                SetTextColor(hdc, C_TEXT);
-                SetBkColor(hdc, C_BG_INPUT);
+            if let Some(br) = cur_brushes() {
+                let pal = cur_pal();
+                SetTextColor(hdc, pal.text);
+                SetBkColor(hdc, pal.bg_input);
                 return LRESULT(br.bg_input.0 as isize);
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -1065,7 +1484,7 @@ unsafe extern "system" fn settings_wnd_proc(
                     let v = (slider_pos(hwnd, ID_REFRESH_SLIDER) / 50) * 50;
                     set_text(hwnd, ID_REFRESH_VAL, &format!("{} ms", v));
                 }
-                if is_checked(hwnd, ID_LIVE_CHK) {
+                if is_checked(ID_LIVE_CHK) {
                     let _ = SetTimer(hwnd, TIMER_DEBOUNCE_SAVE, 80, None);
                 }
             }
@@ -1074,7 +1493,7 @@ unsafe extern "system" fn settings_wnd_proc(
         WM_TIMER => {
             if wparam.0 == TIMER_DEBOUNCE_SAVE {
                 let _ = KillTimer(hwnd, TIMER_DEBOUNCE_SAVE);
-                if UI_READY.load(Ordering::SeqCst) && is_checked(hwnd, ID_LIVE_CHK) {
+                if UI_READY.load(Ordering::SeqCst) && is_checked(ID_LIVE_CHK) {
                     apply_and_save(hwnd, "已实时应用到桌面");
                 }
             }
@@ -1083,7 +1502,14 @@ unsafe extern "system" fn settings_wnd_proc(
         WM_COMMAND => {
             let id = (wparam.0 & 0xFFFF) as i32;
             let code = ((wparam.0 >> 16) & 0xFFFF) as u32;
-            let live = UI_READY.load(Ordering::SeqCst) && is_checked(hwnd, ID_LIVE_CHK);
+
+            // Flip owner-drawn Fluent ToggleSwitch state on click
+            if is_toggle_id(id) && code == BN_CLICKED && UI_READY.load(Ordering::SeqCst) {
+                let next = !is_checked(id);
+                set_checked(hwnd, id, next);
+            }
+
+            let live = UI_READY.load(Ordering::SeqCst) && is_checked(ID_LIVE_CHK);
 
             if (ID_NAV_BASE..ID_NAV_BASE + NAV_COUNT as i32).contains(&id) && code == BN_CLICKED {
                 switch_tab(hwnd, (id - ID_NAV_BASE) as usize);
@@ -1196,12 +1622,13 @@ unsafe extern "system" fn settings_wnd_proc(
                             *cfg = def.clone();
                         }
                     }
+                    apply_console_theme_live(hwnd, &def.appearance.console_theme);
                     populate_ui_from_cfg(hwnd, &def);
                     apply_and_save(hwnd, "已恢复默认配置并应用");
                 }
                 ID_STARTUP_CHK if code == BN_CLICKED => {
                     if UI_READY.load(Ordering::SeqCst) {
-                        let on = is_checked(hwnd, ID_STARTUP_CHK);
+                        let on = is_checked(ID_STARTUP_CHK);
                         let ok = set_startup_enabled(on);
                         set_status(
                             hwnd,
@@ -1215,6 +1642,19 @@ unsafe extern "system" fn settings_wnd_proc(
                                 "× 开机启动项写入失败"
                             },
                         );
+                    }
+                }
+                ID_CONSOLE_THEME_COMBO if code == CBN_SELCHANGE => {
+                    if UI_READY.load(Ordering::SeqCst) {
+                        let mode = match combo_idx(hwnd, ID_CONSOLE_THEME_COMBO) {
+                            1 => "dark",
+                            2 => "light",
+                            _ => "system",
+                        };
+                        apply_console_theme_live(hwnd, mode);
+                        if live {
+                            apply_and_save(hwnd, "控制台外观主题已切换");
+                        }
                     }
                 }
                 ID_THEME_COMBO if code == CBN_SELCHANGE => {
@@ -1250,7 +1690,7 @@ unsafe extern "system" fn settings_wnd_proc(
                 }
                 ID_LIVE_CHK if code == BN_CLICKED => {
                     if UI_READY.load(Ordering::SeqCst) {
-                        if is_checked(hwnd, ID_LIVE_CHK) {
+                        if is_checked(ID_LIVE_CHK) {
                             apply_and_save(hwnd, "实时更新已开启并同步");
                         } else {
                             let _ = KillTimer(hwnd, TIMER_DEBOUNCE_SAVE);
@@ -1334,25 +1774,25 @@ unsafe extern "system" fn settings_wnd_proc(
                     }
                 }
                 ID_CLOCK_CHK if code == BN_CLICKED => {
-                    set_checked(hwnd, ID_MOD_CLOCK_CHK, is_checked(hwnd, ID_CLOCK_CHK));
+                    set_checked(hwnd, ID_MOD_CLOCK_CHK, is_checked(ID_CLOCK_CHK));
                     if live {
                         apply_and_save(hwnd, "已实时应用到桌面");
                     }
                 }
                 ID_MOD_CLOCK_CHK if code == BN_CLICKED => {
-                    set_checked(hwnd, ID_CLOCK_CHK, is_checked(hwnd, ID_MOD_CLOCK_CHK));
+                    set_checked(hwnd, ID_CLOCK_CHK, is_checked(ID_MOD_CLOCK_CHK));
                     if live {
                         apply_and_save(hwnd, "已实时应用到桌面");
                     }
                 }
                 ID_AUDIO_CHK if code == BN_CLICKED => {
-                    set_checked(hwnd, ID_MOD_AUDIO_CHK, is_checked(hwnd, ID_AUDIO_CHK));
+                    set_checked(hwnd, ID_MOD_AUDIO_CHK, is_checked(ID_AUDIO_CHK));
                     if live {
                         apply_and_save(hwnd, "已实时应用到桌面");
                     }
                 }
                 ID_MOD_AUDIO_CHK if code == BN_CLICKED => {
-                    set_checked(hwnd, ID_AUDIO_CHK, is_checked(hwnd, ID_MOD_AUDIO_CHK));
+                    set_checked(hwnd, ID_AUDIO_CHK, is_checked(ID_MOD_AUDIO_CHK));
                     if live {
                         apply_and_save(hwnd, "已实时应用到桌面");
                     }
@@ -1386,101 +1826,81 @@ unsafe extern "system" fn settings_wnd_proc(
 
 pub fn run_settings_window() {
     let (cfg, _) = load_or_create_config();
+    let initial_dark = resolve_is_dark(&cfg.appearance.console_theme);
+    IS_DARK.store(initial_dark, Ordering::SeqCst);
+
     let _ = CFG_STATE.set(Mutex::new(cfg.clone()));
     let _ = TAB_CTRLS.set(Mutex::new(Vec::new()));
+    let _ = ALL_THEMED_CTRLS.set(Mutex::new(Vec::new()));
+    let _ = TOGGLE_STATES.set(Mutex::new(HashMap::new()));
 
     unsafe {
-        enable_app_dark_mode();
+        set_uxtheme_app_mode(initial_dark);
         let icc = INITCOMMONCONTROLSEX {
             dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
             dwICC: ICC_BAR_CLASSES,
         };
         let _ = InitCommonControlsEx(&icc);
 
-        let bg_main = CreateSolidBrush(C_BG_MAIN);
-        let bg_sidebar = CreateSolidBrush(C_BG_SIDEBAR);
-        let bg_input = CreateSolidBrush(C_BG_INPUT);
-        let font_ui = CreateFontW(
-            -14,
-            0,
-            0,
-            0,
-            400,
-            0,
-            0,
-            0,
-            DEFAULT_CHARSET.0 as u32,
-            OUT_DEFAULT_PRECIS.0 as u32,
-            CLIP_DEFAULT_PRECIS.0 as u32,
-            CLEARTYPE_QUALITY.0 as u32,
-            (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32,
-            w!("Microsoft YaHei UI"),
-        );
-        let font_bold = CreateFontW(
-            -14,
-            0,
-            0,
-            0,
-            600,
-            0,
-            0,
-            0,
-            DEFAULT_CHARSET.0 as u32,
-            OUT_DEFAULT_PRECIS.0 as u32,
-            CLIP_DEFAULT_PRECIS.0 as u32,
-            CLEARTYPE_QUALITY.0 as u32,
-            (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32,
-            w!("Microsoft YaHei UI"),
-        );
-        let font_small = CreateFontW(
-            -13,
-            0,
-            0,
-            0,
-            400,
-            0,
-            0,
-            0,
-            DEFAULT_CHARSET.0 as u32,
-            OUT_DEFAULT_PRECIS.0 as u32,
-            CLIP_DEFAULT_PRECIS.0 as u32,
-            CLEARTYPE_QUALITY.0 as u32,
-            (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32,
-            w!("Microsoft YaHei UI"),
-        );
-        let font_mono = CreateFontW(
-            -14,
-            0,
-            0,
-            0,
-            400,
-            0,
-            0,
-            0,
-            DEFAULT_CHARSET.0 as u32,
-            OUT_DEFAULT_PRECIS.0 as u32,
-            CLIP_DEFAULT_PRECIS.0 as u32,
-            CLEARTYPE_QUALITY.0 as u32,
-            (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32,
-            w!("Consolas"),
-        );
-        let _ = BRUSHES.set(Brushes {
-            bg_main,
-            bg_sidebar,
-            bg_input,
+        let mk_f = |h: i32, w_: i32, face: PCWSTR| {
+            CreateFontW(
+                h,
+                0,
+                0,
+                0,
+                w_,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET.0 as u32,
+                OUT_DEFAULT_PRECIS.0 as u32,
+                CLIP_DEFAULT_PRECIS.0 as u32,
+                CLEARTYPE_QUALITY.0 as u32,
+                (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32,
+                face,
+            )
+        };
+        let font_title = mk_f(-20, 600, w!("Microsoft YaHei UI"));
+        let font_ui = mk_f(-14, 400, w!("Microsoft YaHei UI"));
+        let font_bold = mk_f(-14, 600, w!("Microsoft YaHei UI"));
+        let font_small = mk_f(-13, 400, w!("Microsoft YaHei UI"));
+        let font_mono = mk_f(-14, 400, w!("Consolas"));
+        let font_icon = mk_f(-16, 400, w!("Segoe Fluent Icons"));
+
+        let dark_b = ThemeBrushes {
+            bg_main: CreateSolidBrush(DARK_PAL.bg_main),
+            bg_sidebar: CreateSolidBrush(DARK_PAL.bg_sidebar),
+            bg_card: CreateSolidBrush(DARK_PAL.bg_card),
+            bg_input: CreateSolidBrush(DARK_PAL.bg_input),
+        };
+        let light_b = ThemeBrushes {
+            bg_main: CreateSolidBrush(LIGHT_PAL.bg_main),
+            bg_sidebar: CreateSolidBrush(LIGHT_PAL.bg_sidebar),
+            bg_card: CreateSolidBrush(LIGHT_PAL.bg_card),
+            bg_input: CreateSolidBrush(LIGHT_PAL.bg_input),
+        };
+        let _ = RES.set(UiResources {
+            dark: dark_b,
+            light: light_b,
+            font_title,
             font_ui,
             font_bold,
             font_small,
             font_mono,
+            font_icon,
         });
 
         let hinst = GetModuleHandleW(None).unwrap_or_default();
-        let cls = w!("SfBtopModernSettingsWnd");
+        let cls = w!("SfBtopFluentRustConsole");
         let wc = WNDCLASSW {
             lpfnWndProc: Some(settings_wnd_proc),
             hInstance: hinst.into(),
             lpszClassName: cls,
-            hbrBackground: bg_main,
+            hbrBackground: if initial_dark {
+                RES.get().unwrap().dark.bg_main
+            } else {
+                RES.get().unwrap().light.bg_main
+            },
             ..Default::default()
         };
         RegisterClassW(&wc);
@@ -1488,12 +1908,12 @@ pub fn run_settings_window() {
         let hwnd = CreateWindowExW(
             Default::default(),
             cls,
-            w!("sf-btop 设置中心"),
+            w!("sf-btop 控制台"),
             WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_VISIBLE,
-            220,
-            110,
-            696,
-            568,
+            200,
+            100,
+            760,
+            610,
             HWND::default(),
             None,
             hinst,
@@ -1504,13 +1924,12 @@ pub fn run_settings_window() {
             return;
         }
 
-        // Enable Windows 11 Dark Title Bar, Rounded Corners & Dark Mode UxTheme
-        allow_dark_mode_for_window(hwnd);
-        let dark: i32 = 1;
+        allow_dark_mode_for_window(hwnd, initial_dark);
+        let d_val: i32 = if initial_dark { 1 } else { 0 };
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_USE_IMMERSIVE_DARK_MODE,
-            &dark as *const i32 as *const c_void,
+            &d_val as *const i32 as *const c_void,
             size_of::<i32>() as u32,
         );
         let corner = DWMWCP_ROUND.0;
@@ -1530,86 +1949,75 @@ pub fn run_settings_window() {
                 title,
                 BS_OWNERDRAW as u32 | WS_TABSTOP.0,
                 0,
-                16 + (i as i32) * 44,
-                145,
-                40,
+                60 + (i as i32) * 42,
+                175,
+                38,
                 ID_NAV_BASE + i as i32,
                 font_ui,
             );
         }
 
-        let lx = 168; // right pane left x
+        let lx = 212; // right content card inner left x
 
-        // ============================================================
-        // TAB 0: 外观与背景
-        // ============================================================
-        let mut y = 20;
+        // ==================== TAB 0: 外观与背景 ====================
+        let mut y = 68;
         mk_ctrl(hwnd, Some(0), w!("STATIC"), "底层背景来源", 0, lx, y + 4, 100, 22, 0, font_ui);
-        let cb_bg = mk_ctrl(hwnd, Some(0), w!("COMBOBOX"), "", CBS_DROPDOWNLIST as u32 | WS_TABSTOP.0, lx + 110, y, 280, 150, ID_BG_COMBO, font_ui);
+        let cb_bg = mk_ctrl(hwnd, Some(0), w!("COMBOBOX"), "", CBS_DROPDOWNLIST as u32 | WS_TABSTOP.0, lx + 112, y, 286, 150, ID_BG_COMBO, font_ui);
         combo_add(cb_bg, &["透明叠加小红车 (动态壁纸)", "本地静态壁纸 (留空读系统壁纸)", "纯黑背景"], 0);
         y += 40;
-
         mk_ctrl(hwnd, Some(0), w!("STATIC"), "静态壁纸路径", 0, lx, y + 4, 100, 22, 0, font_ui);
-        mk_ctrl(hwnd, Some(0), w!("EDIT"), "", WS_BORDER.0 | ES_AUTOHSCROLL as u32 | WS_TABSTOP.0, lx + 110, y, 240, 26, ID_IMG_EDIT, font_ui);
-        mk_ctrl(hwnd, Some(0), w!("BUTTON"), "浏览", BS_OWNERDRAW as u32 | WS_TABSTOP.0, lx + 358, y, 60, 26, ID_IMG_BROWSE, font_ui);
-        mk_ctrl(hwnd, Some(0), w!("BUTTON"), "清空", BS_OWNERDRAW as u32 | WS_TABSTOP.0, lx + 424, y, 60, 26, ID_IMG_CLEAR, font_ui);
-        y += 44;
+        mk_ctrl(hwnd, Some(0), w!("EDIT"), "", WS_BORDER.0 | ES_AUTOHSCROLL as u32 | WS_TABSTOP.0, lx + 112, y, 248, 26, ID_IMG_EDIT, font_ui);
+        mk_ctrl(hwnd, Some(0), w!("BUTTON"), "浏览", BS_OWNERDRAW as u32 | WS_TABSTOP.0, lx + 368, y, 60, 26, ID_IMG_BROWSE, font_ui);
+        mk_ctrl(hwnd, Some(0), w!("BUTTON"), "清空", BS_OWNERDRAW as u32 | WS_TABSTOP.0, lx + 434, y, 60, 26, ID_IMG_CLEAR, font_ui);
 
-        mk_ctrl(hwnd, Some(0), w!("BUTTON"), "开启磨砂亚克力层", BS_AUTOCHECKBOX as u32 | WS_TABSTOP.0, lx, y + 2, 150, 24, ID_ACRYLIC_CHK, font_ui);
-        let cb_scope = mk_ctrl(hwnd, Some(0), w!("COMBOBOX"), "", CBS_DROPDOWNLIST as u32 | WS_TABSTOP.0, lx + 160, y, 230, 120, ID_SCOPE_COMBO, font_ui);
+        y = 180;
+        mk_toggle(hwnd, Some(0), "开启磨砂亚克力层", lx, y + 1, 178, ID_ACRYLIC_CHK, font_ui);
+        let cb_scope = mk_ctrl(hwnd, Some(0), w!("COMBOBOX"), "", CBS_DROPDOWNLIST as u32 | WS_TABSTOP.0, lx + 190, y, 230, 120, ID_SCOPE_COMBO, font_ui);
         combo_add(cb_scope, &["全屏一整块磨砂亚克力", "仅模块区暗玻璃底"], 0);
         y += 44;
-
         mk_ctrl(hwnd, Some(0), w!("STATIC"), "磨砂遮罩浓度", 0, lx, y + 3, 100, 22, 0, font_ui);
-        mk_slider(hwnd, 0, lx + 110, y, 310, ID_TINT_SLIDER, 0, 95, 45, font_ui);
-        mk_ctrl(hwnd, Some(0), w!("STATIC"), "45%", 0, lx + 428, y + 3, 56, 22, ID_TINT_VAL, font_bold);
+        mk_slider(hwnd, 0, lx + 112, y, 316, ID_TINT_SLIDER, 0, 95, 45, font_ui);
+        mk_ctrl(hwnd, Some(0), w!("STATIC"), "45%", 0, lx + 436, y + 3, 56, 22, ID_TINT_VAL, font_bold);
         y += 42;
-
         mk_ctrl(hwnd, Some(0), w!("STATIC"), "静态壁纸模糊", 0, lx, y + 3, 100, 22, 0, font_ui);
-        mk_slider(hwnd, 0, lx + 110, y, 310, ID_BLUR_SLIDER, 0, 24, 10, font_ui);
-        mk_ctrl(hwnd, Some(0), w!("STATIC"), "10 px", 0, lx + 428, y + 3, 56, 22, ID_BLUR_VAL, font_bold);
+        mk_slider(hwnd, 0, lx + 112, y, 316, ID_BLUR_SLIDER, 0, 24, 10, font_ui);
+        mk_ctrl(hwnd, Some(0), w!("STATIC"), "10 px", 0, lx + 436, y + 3, 56, 22, ID_BLUR_VAL, font_bold);
         y += 42;
-
         mk_ctrl(hwnd, Some(0), w!("STATIC"), "前景文字透明", 0, lx, y + 3, 100, 22, 0, font_ui);
-        mk_slider(hwnd, 0, lx + 110, y, 310, ID_FG_SLIDER, 20, 100, 95, font_ui);
-        mk_ctrl(hwnd, Some(0), w!("STATIC"), "95%", 0, lx + 428, y + 3, 56, 22, ID_FG_VAL, font_bold);
-        y += 46;
+        mk_slider(hwnd, 0, lx + 112, y, 316, ID_FG_SLIDER, 20, 100, 95, font_ui);
+        mk_ctrl(hwnd, Some(0), w!("STATIC"), "95%", 0, lx + 436, y + 3, 56, 22, ID_FG_VAL, font_bold);
 
+        y = 398;
         mk_ctrl(hwnd, Some(0), w!("STATIC"), "前景等宽字体", 0, lx, y + 4, 100, 22, 0, font_ui);
-        let cb_font = mk_ctrl(hwnd, Some(0), w!("COMBOBOX"), "", CBS_DROPDOWNLIST as u32 | WS_TABSTOP.0, lx + 110, y, 200, 160, ID_FONT_COMBO, font_ui);
+        let cb_font = mk_ctrl(hwnd, Some(0), w!("COMBOBOX"), "", CBS_DROPDOWNLIST as u32 | WS_TABSTOP.0, lx + 112, y, 196, 160, ID_FONT_COMBO, font_ui);
         combo_add(cb_font, &["Cascadia Mono", "Cascadia Code", "Consolas", "Courier New"], 0);
-        mk_ctrl(hwnd, Some(0), w!("BUTTON"), "VHS 复古扫描线", BS_AUTOCHECKBOX as u32 | WS_TABSTOP.0, lx + 330, y + 2, 150, 24, ID_VHS_CHK, font_ui);
+        mk_toggle(hwnd, Some(0), "VHS 复古扫描线", lx + 328, y + 1, 166, ID_VHS_CHK, font_ui);
 
-        // ============================================================
-        // TAB 1: ScreenFetch
-        // ============================================================
-        let mut y = 20;
-        mk_ctrl(hwnd, Some(1), w!("STATIC"), "ASCII Logo 预设", 0, lx, y + 4, 115, 22, 0, font_ui);
-        let cb_logo = mk_ctrl(hwnd, Some(1), w!("COMBOBOX"), "", CBS_DROPDOWNLIST as u32 | WS_TABSTOP.0, lx + 122, y, 180, 160, ID_LOGO_COMBO, font_ui);
+        // ==================== TAB 1: ScreenFetch ====================
+        let y = 68;
+        mk_ctrl(hwnd, Some(1), w!("STATIC"), "Logo 预设", 0, lx, y + 4, 82, 22, 0, font_ui);
+        let cb_logo = mk_ctrl(hwnd, Some(1), w!("COMBOBOX"), "", CBS_DROPDOWNLIST as u32 | WS_TABSTOP.0, lx + 86, y, 222, 180, ID_LOGO_COMBO, font_ui);
         combo_add(cb_logo, &["Windows 11", "Arch Linux", "极简方框", "自定义文本 (左图标)", "隐藏 Logo", "全框自由画布 (可插组件)"], 0);
-        mk_ctrl(hwnd, Some(1), w!("STATIC"), "监控盘符", 0, lx + 324, y + 4, 65, 22, 0, font_ui);
-        mk_ctrl(hwnd, Some(1), w!("EDIT"), "", WS_BORDER.0 | WS_TABSTOP.0, lx + 394, y, 48, 26, ID_DISK_EDIT, font_ui);
-        y += 42;
+        mk_ctrl(hwnd, Some(1), w!("STATIC"), "监控盘符", 0, lx + 332, y + 4, 66, 22, 0, font_ui);
+        mk_ctrl(hwnd, Some(1), w!("EDIT"), "", WS_BORDER.0 | WS_TABSTOP.0, lx + 404, y, 52, 26, ID_DISK_EDIT, font_ui);
 
-        mk_ctrl(hwnd, Some(1), w!("STATIC"), "显示字段开关（Memory 与 Disk 为实时自动读取）", 0, lx, y, 460, 20, 0, font_small);
-        y += 26;
+        mk_ctrl(hwnd, Some(1), w!("STATIC"), "显示字段开关（Memory 与 Disk 为实时自动读取）", 0, lx, 134, 460, 20, 0, font_small);
         let sf_chks = [
             (ID_SF_OS_CHK, "OS", 0, 0),
-            (ID_SF_HOST_CHK, "Host", 118, 0),
-            (ID_SF_KERN_CHK, "Kernel", 236, 0),
-            (ID_SF_CPU_CHK, "CPU", 354, 0),
-            (ID_SF_GPU_CHK, "GPU", 0, 30),
-            (ID_SF_MEM_CHK, "Memory", 118, 30),
-            (ID_SF_DISK_CHK, "Disk", 236, 30),
-            (ID_SF_SHELL_CHK, "Shell", 354, 30),
+            (ID_SF_HOST_CHK, "Host", 122, 0),
+            (ID_SF_KERN_CHK, "Kernel", 244, 0),
+            (ID_SF_CPU_CHK, "CPU", 366, 0),
+            (ID_SF_GPU_CHK, "GPU", 0, 32),
+            (ID_SF_MEM_CHK, "Memory", 122, 32),
+            (ID_SF_DISK_CHK, "Disk", 244, 32),
+            (ID_SF_SHELL_CHK, "Shell", 366, 32),
         ];
         for (cid, lbl, dx, dy) in sf_chks {
-            mk_ctrl(hwnd, Some(1), w!("BUTTON"), lbl, BS_AUTOCHECKBOX as u32 | WS_TABSTOP.0, lx + dx, y + dy, 104, 24, cid, font_ui);
+            mk_toggle(hwnd, Some(1), lbl, lx + dx, 158 + dy, 114, cid, font_ui);
         }
-        y += 72;
 
-        mk_ctrl(hwnd, Some(1), w!("STATIC"), "静态信息自定义覆盖（留空则自动读取本机真实信息）", 0, lx, y, 460, 20, 0, font_small);
-        y += 28;
+        mk_ctrl(hwnd, Some(1), w!("STATIC"), "静态信息自定义覆盖（留空则自动读取本机真实信息）", 0, lx, 248, 460, 20, 0, font_small);
+        let mut y = 276;
         let ovrs = [
             ("顶部 user@host", ID_USERHOST_EDIT),
             ("OS 名称覆盖", ID_OS_OVR_EDIT),
@@ -1619,27 +2027,23 @@ pub fn run_settings_window() {
         ];
         for (lbl, cid) in ovrs {
             mk_ctrl(hwnd, Some(1), w!("STATIC"), lbl, 0, lx, y + 4, 115, 22, 0, font_ui);
-            mk_ctrl(hwnd, Some(1), w!("EDIT"), "", WS_BORDER.0 | ES_AUTOHSCROLL as u32 | WS_TABSTOP.0, lx + 122, y, 360, 26, cid, font_ui);
-            y += 38;
+            mk_ctrl(hwnd, Some(1), w!("EDIT"), "", WS_BORDER.0 | ES_AUTOHSCROLL as u32 | WS_TABSTOP.0, lx + 122, y, 372, 26, cid, font_ui);
+            y += 42;
         }
 
-        // ============================================================
-        // TAB 2: 自定义图标 / 全框自由画布
-        // ============================================================
-        let mut y = 14;
+        // ==================== TAB 2: 自定义图标与自由画布 ====================
+        let mut y = 66;
         mk_ctrl(hwnd, Some(2), w!("STATIC"), "当前模式", 0, lx, y + 4, 66, 22, 0, font_ui);
-        let cb_icon_preset = mk_ctrl(hwnd, Some(2), w!("COMBOBOX"), "", CBS_DROPDOWNLIST as u32 | WS_TABSTOP.0, lx + 70, y, 198, 180, ID_ICON_PRESET_COMBO, font_ui);
+        let cb_icon_preset = mk_ctrl(hwnd, Some(2), w!("COMBOBOX"), "", CBS_DROPDOWNLIST as u32 | WS_TABSTOP.0, lx + 70, y, 204, 180, ID_ICON_PRESET_COMBO, font_ui);
         combo_add(cb_icon_preset, &["Windows 11", "Arch Linux", "极简方框", "自定义文本 (左图标)", "隐藏 Logo", "全框自由画布 (可插组件)"], 0);
-        mk_ctrl(hwnd, Some(2), w!("STATIC"), "左图标9×18 | 全框12×72", 0, lx + 276, y + 4, 212, 22, 0, font_small);
+        mk_ctrl(hwnd, Some(2), w!("STATIC"), "左图标9×18 | 全框12×72", 0, lx + 286, y + 4, 212, 22, 0, font_small);
         y += 32;
-
-        mk_ctrl(hwnd, Some(2), w!("BUTTON"), "竖渐变示例", BS_OWNERDRAW as u32 | WS_TABSTOP.0, lx, y, 88, 25, ID_ICON_EX_GRAD, font_small);
-        mk_ctrl(hwnd, Some(2), w!("BUTTON"), "微软四色", BS_OWNERDRAW as u32 | WS_TABSTOP.0, lx + 92, y, 76, 25, ID_ICON_EX_MULTI, font_small);
-        mk_ctrl(hwnd, Some(2), w!("BUTTON"), "彩虹星图", BS_OWNERDRAW as u32 | WS_TABSTOP.0, lx + 172, y, 76, 25, ID_ICON_EX_RAINBOW, font_small);
-        mk_ctrl(hwnd, Some(2), w!("BUTTON"), "全框自由画布示例", BS_OWNERDRAW as u32 | WS_TABSTOP.0, lx + 252, y, 134, 25, ID_ICON_EX_CANVAS, font_small);
-        mk_ctrl(hwnd, Some(2), w!("BUTTON"), "清空", BS_OWNERDRAW as u32 | WS_TABSTOP.0, lx + 392, y, 52, 25, ID_ICON_CLEAR, font_small);
-        y += 31;
-
+        mk_ctrl(hwnd, Some(2), w!("BUTTON"), "竖渐变示例", BS_OWNERDRAW as u32 | WS_TABSTOP.0, lx, y, 88, 26, ID_ICON_EX_GRAD, font_small);
+        mk_ctrl(hwnd, Some(2), w!("BUTTON"), "微软四色", BS_OWNERDRAW as u32 | WS_TABSTOP.0, lx + 94, y, 76, 26, ID_ICON_EX_MULTI, font_small);
+        mk_ctrl(hwnd, Some(2), w!("BUTTON"), "彩虹星图", BS_OWNERDRAW as u32 | WS_TABSTOP.0, lx + 176, y, 76, 26, ID_ICON_EX_RAINBOW, font_small);
+        mk_ctrl(hwnd, Some(2), w!("BUTTON"), "全框自由画布示例", BS_OWNERDRAW as u32 | WS_TABSTOP.0, lx + 258, y, 144, 26, ID_ICON_EX_CANVAS, font_small);
+        mk_ctrl(hwnd, Some(2), w!("BUTTON"), "清空", BS_OWNERDRAW as u32 | WS_TABSTOP.0, lx + 408, y, 56, 26, ID_ICON_CLEAR, font_small);
+        y += 32;
         mk_ctrl(
             hwnd,
             Some(2),
@@ -1648,15 +2052,15 @@ pub fn run_settings_window() {
             WS_BORDER.0 | ES_MULTILINE as u32 | ES_AUTOVSCROLL as u32 | ES_AUTOHSCROLL as u32 | WS_VSCROLL.0 | WS_TABSTOP.0,
             lx,
             y,
-            484,
-            132,
+            498,
+            128,
             ID_ICON_EDIT,
             font_mono,
         );
-        y += 138;
 
-        mk_ctrl(hwnd, Some(2), w!("STATIC"), "插入动态组件（全框画布可用；{OS} 自适应宽，{OS:24} 固定24字符宽）：", 0, lx, y, 484, 18, 0, font_small);
-        y += 20;
+        let mut y = 294;
+        mk_ctrl(hwnd, Some(2), w!("STATIC"), "插入动态组件（全框画布可用；{OS} 自适应宽，{OS:24} 固定24列宽）：", 0, lx, y, 496, 18, 0, font_small);
+        y += 22;
         for (i, tok) in CANVAS_VARS.iter().enumerate() {
             let col = i % 5;
             let row = i / 5;
@@ -1666,18 +2070,17 @@ pub fn run_settings_window() {
                 w!("BUTTON"),
                 tok,
                 BS_OWNERDRAW as u32 | WS_TABSTOP.0,
-                lx + (col as i32) * 97,
+                lx + (col as i32) * 100,
                 y + (row as i32) * 28,
-                92,
+                94,
                 24,
                 ID_VAR_BASE + i as i32,
                 font_small,
             );
         }
-        y += 60;
-
-        mk_ctrl(hwnd, Some(2), w!("STATIC"), "ASCII 特殊符号（点击插入，或按 Win + . 打开系统符号面板）：", 0, lx, y, 484, 18, 0, font_small);
-        y += 20;
+        y += 62;
+        mk_ctrl(hwnd, Some(2), w!("STATIC"), "ASCII 特殊符号（点击插入光标处，或按 Win + . 打开系统符号面板）：", 0, lx, y, 496, 18, 0, font_small);
+        y += 22;
         for (i, sym) in ASCII_SYMBOLS.iter().enumerate() {
             let col = i % 12;
             let row = i / 12;
@@ -1687,92 +2090,82 @@ pub fn run_settings_window() {
                 w!("BUTTON"),
                 sym,
                 BS_OWNERDRAW as u32 | WS_TABSTOP.0,
-                lx + (col as i32) * 40,
+                lx + (col as i32) * 41,
                 y + (row as i32) * 28,
-                36,
+                37,
                 24,
                 ID_SYM_BASE + i as i32,
                 font_mono,
             );
         }
-        y += 60;
+        y += 62;
+        mk_ctrl(hwnd, Some(2), w!("STATIC"), "彩色：{#FF6B8B}单色  {#00F0FF->#FF2A6D}行渐变  {/}默认  |  首行 @grad / @hgrad / @rainbow", 0, lx, y, 498, 20, 0, font_small);
 
-        mk_ctrl(hwnd, Some(2), w!("STATIC"), "彩色语法：{#FF6B8B}单色  {#00F0FF->#FF2A6D}行渐变  {/}默认色", 0, lx, y, 484, 18, 0, font_small);
-        y += 19;
-        mk_ctrl(hwnd, Some(2), w!("STATIC"), "整图首行：@grad #色1 #色2 (竖) | @hgrad #色1 #色2 (横) | @rainbow", 0, lx, y, 484, 18, 0, font_small);
-
-        // ============================================================
-        // TAB 3: 时钟与音频
-        // ============================================================
-        let mut y = 20;
-        mk_ctrl(hwnd, Some(3), w!("BUTTON"), "显示多时区时钟与倒计时", BS_AUTOCHECKBOX as u32 | WS_TABSTOP.0, lx, y, 210, 24, ID_CLOCK_CHK, font_ui);
-        mk_ctrl(hwnd, Some(3), w!("BUTTON"), "使用 12 小时制 (AM/PM)", BS_AUTOCHECKBOX as u32 | WS_TABSTOP.0, lx + 230, y, 210, 24, ID_CLOCK_12H_CHK, font_ui);
-        y += 36;
-
-        mk_ctrl(hwnd, Some(3), w!("STATIC"), "世界时钟（标签 / UTC 偏移小时，如 +8、+11、-5）", 0, lx, y, 460, 20, 0, font_small);
-        y += 26;
+        // ==================== TAB 3: 时钟与音频 ====================
+        let mut y = 68;
+        mk_toggle(hwnd, Some(3), "显示世界时钟与倒计时", lx, y, 210, ID_CLOCK_CHK, font_ui);
+        mk_toggle(hwnd, Some(3), "使用 12 小时制 (AM/PM)", lx + 230, y, 220, ID_CLOCK_12H_CHK, font_ui);
+        y += 34;
+        mk_ctrl(hwnd, Some(3), w!("STATIC"), "世界时钟（标签 / UTC 偏移小时，如 +8、+11、-5）", 0, lx, y, 460, 18, 0, font_small);
+        y += 24;
         let clk_rows = [
             ("时钟 1", ID_CLK0_CHK, ID_CLK0_LBL, ID_CLK0_OFF),
             ("时钟 2", ID_CLK1_CHK, ID_CLK1_LBL, ID_CLK1_OFF),
             ("时钟 3", ID_CLK2_CHK, ID_CLK2_LBL, ID_CLK2_OFF),
         ];
         for (name, c_id, l_id, o_id) in clk_rows {
-            mk_ctrl(hwnd, Some(3), w!("BUTTON"), name, BS_AUTOCHECKBOX as u32 | WS_TABSTOP.0, lx, y + 2, 74, 24, c_id, font_ui);
-            mk_ctrl(hwnd, Some(3), w!("STATIC"), "标签", 0, lx + 84, y + 4, 36, 22, 0, font_ui);
-            mk_ctrl(hwnd, Some(3), w!("EDIT"), "", WS_BORDER.0 | WS_TABSTOP.0, lx + 124, y, 90, 26, l_id, font_ui);
-            mk_ctrl(hwnd, Some(3), w!("STATIC"), "UTC 偏移", 0, lx + 234, y + 4, 68, 22, 0, font_ui);
-            mk_ctrl(hwnd, Some(3), w!("EDIT"), "", WS_BORDER.0 | WS_TABSTOP.0, lx + 308, y, 72, 26, o_id, font_ui);
+            mk_toggle(hwnd, Some(3), name, lx, y + 1, 96, c_id, font_ui);
+            mk_ctrl(hwnd, Some(3), w!("STATIC"), "标签", 0, lx + 110, y + 4, 36, 22, 0, font_ui);
+            mk_ctrl(hwnd, Some(3), w!("EDIT"), "", WS_BORDER.0 | WS_TABSTOP.0, lx + 150, y, 96, 26, l_id, font_ui);
+            mk_ctrl(hwnd, Some(3), w!("STATIC"), "UTC 偏移", 0, lx + 266, y + 4, 68, 22, 0, font_ui);
+            mk_ctrl(hwnd, Some(3), w!("EDIT"), "", WS_BORDER.0 | WS_TABSTOP.0, lx + 340, y, 80, 26, o_id, font_ui);
             y += 36;
         }
-        y += 10;
 
-        mk_ctrl(hwnd, Some(3), w!("STATIC"), "倒计时（名称 / 目标日期，格式 MM-DD 或 YYYY-MM-DD）", 0, lx, y, 460, 20, 0, font_small);
-        y += 26;
+        let mut y = 264;
+        mk_ctrl(hwnd, Some(3), w!("STATIC"), "倒计时（名称 / 目标日期，格式 MM-DD 或 YYYY-MM-DD）", 0, lx, y, 460, 18, 0, font_small);
+        y += 24;
         let tmr_rows = [
             ("倒计时 1", ID_TMR0_CHK, ID_TMR0_LBL, ID_TMR0_DATE),
             ("倒计时 2", ID_TMR1_CHK, ID_TMR1_LBL, ID_TMR1_DATE),
         ];
         for (name, c_id, l_id, d_id) in tmr_rows {
-            mk_ctrl(hwnd, Some(3), w!("BUTTON"), name, BS_AUTOCHECKBOX as u32 | WS_TABSTOP.0, lx, y + 2, 84, 24, c_id, font_ui);
-            mk_ctrl(hwnd, Some(3), w!("EDIT"), "", WS_BORDER.0 | WS_TABSTOP.0, lx + 92, y, 160, 26, l_id, font_ui);
-            mk_ctrl(hwnd, Some(3), w!("STATIC"), "日期", 0, lx + 266, y + 4, 36, 22, 0, font_ui);
-            mk_ctrl(hwnd, Some(3), w!("EDIT"), "", WS_BORDER.0 | WS_TABSTOP.0, lx + 308, y, 130, 26, d_id, font_ui);
+            mk_toggle(hwnd, Some(3), name, lx, y + 1, 110, c_id, font_ui);
+            mk_ctrl(hwnd, Some(3), w!("EDIT"), "", WS_BORDER.0 | WS_TABSTOP.0, lx + 118, y, 168, 26, l_id, font_ui);
+            mk_ctrl(hwnd, Some(3), w!("STATIC"), "日期", 0, lx + 300, y + 4, 36, 22, 0, font_ui);
+            mk_ctrl(hwnd, Some(3), w!("EDIT"), "", WS_BORDER.0 | WS_TABSTOP.0, lx + 340, y, 140, 26, d_id, font_ui);
             y += 36;
         }
-        y += 18;
 
-        mk_ctrl(hwnd, Some(3), w!("BUTTON"), "显示三频段 WASAPI 音频响应波形", BS_AUTOCHECKBOX as u32 | WS_TABSTOP.0, lx, y, 280, 24, ID_AUDIO_CHK, font_ui);
-        y += 36;
+        let mut y = 392;
+        mk_toggle(hwnd, Some(3), "显示三频段 WASAPI 系统音频响应波形", lx, y, 310, ID_AUDIO_CHK, font_ui);
+        y += 38;
         mk_ctrl(hwnd, Some(3), w!("STATIC"), "音频灵敏度", 0, lx, y + 3, 95, 22, 0, font_ui);
-        mk_slider(hwnd, 3, lx + 102, y, 310, ID_AUDIO_SENS_SLIDER, 30, 300, 100, font_ui);
-        mk_ctrl(hwnd, Some(3), w!("STATIC"), "1.00x", 0, lx + 422, y + 3, 60, 22, ID_AUDIO_SENS_VAL, font_bold);
+        mk_slider(hwnd, 3, lx + 104, y, 322, ID_AUDIO_SENS_SLIDER, 30, 300, 100, font_ui);
+        mk_ctrl(hwnd, Some(3), w!("STATIC"), "1.00x", 0, lx + 436, y + 3, 60, 22, ID_AUDIO_SENS_VAL, font_bold);
 
-        // ============================================================
-        // TAB 4: 模块与便签 (全部 11 个组件独立开关)
-        // ============================================================
-        let mut y = 16;
-        mk_ctrl(hwnd, Some(4), w!("STATIC"), "各桌面组件独立开关（取消勾选即可单独关闭对应模块）：", 0, lx, y, 480, 20, 0, font_small);
-        y += 24;
+        // ==================== TAB 4: 模块与便签 ====================
+        mk_ctrl(hwnd, Some(4), w!("STATIC"), "全部 11 个桌面组件独立开关：", 0, lx, 64, 460, 18, 0, font_small);
         let mod_chks = [
-            (ID_TOPBAR_CHK, "顶部状态栏", 0, 0),
-            (ID_SF_MOD_CHK, "ScreenFetch", 122, 0),
-            (ID_MOD_CLOCK_CHK, "时钟倒计时", 244, 0),
-            (ID_MOD_AUDIO_CHK, "音频响应", 366, 0),
-            (ID_CPU_CHK, "CPU 监控", 0, 28),
-            (ID_GPU_CHK, "GPU 监控", 122, 28),
-            (ID_APPS_CHK, "Apps 应用", 244, 28),
-            (ID_MEM_CHK, "MEM 内存", 366, 28),
-            (ID_NET_CHK, "NET 网络", 0, 56),
-            (ID_NL_CHK, "左下便签", 122, 56),
-            (ID_NR_CHK, "右下竖便签", 244, 56),
+            (ID_TOPBAR_CHK, "顶栏", 0, 0),
+            (ID_SF_MOD_CHK, "ScreenFetch", 124, 0),
+            (ID_MOD_CLOCK_CHK, "时钟", 268, 0),
+            (ID_MOD_AUDIO_CHK, "音频", 390, 0),
+            (ID_CPU_CHK, "CPU", 0, 30),
+            (ID_GPU_CHK, "GPU", 124, 30),
+            (ID_APPS_CHK, "Apps", 268, 30),
+            (ID_MEM_CHK, "MEM", 390, 30),
+            (ID_NET_CHK, "NET", 0, 60),
+            (ID_NL_CHK, "左下便签", 124, 60),
+            (ID_NR_CHK, "右下竖便签", 268, 60),
         ];
         for (cid, lbl, dx, dy) in mod_chks {
-            mk_ctrl(hwnd, Some(4), w!("BUTTON"), lbl, BS_AUTOCHECKBOX as u32 | WS_TABSTOP.0, lx + dx, y + dy, 118, 24, cid, font_ui);
+            mk_toggle(hwnd, Some(4), lbl, lx + dx, 86 + dy, 134, cid, font_ui);
         }
-        y += 88;
 
+        let mut y = 198;
         mk_ctrl(hwnd, Some(4), w!("STATIC"), "顶栏居中信息", 0, lx, y + 4, 96, 22, 0, font_ui);
-        let cb_tbc = mk_ctrl(hwnd, Some(4), w!("COMBOBOX"), "", CBS_DROPDOWNLIST as u32 | WS_TABSTOP.0, lx + 102, y, 270, 180, ID_TOPBAR_CENTER_COMBO, font_ui);
+        let cb_tbc = mk_ctrl(hwnd, Some(4), w!("COMBOBOX"), "", CBS_DROPDOWNLIST as u32 | WS_TABSTOP.0, lx + 104, y, 286, 180, ID_TOPBAR_CENTER_COMBO, font_ui);
         combo_add(
             cb_tbc,
             &[
@@ -1785,40 +2178,35 @@ pub fn run_settings_window() {
             ],
             0,
         );
-        y += 36;
-
+        y += 38;
         mk_ctrl(hwnd, Some(4), w!("STATIC"), "Apps 最大行数", 0, lx, y + 4, 100, 22, 0, font_ui);
-        mk_ctrl(hwnd, Some(4), w!("EDIT"), "", WS_BORDER.0 | WS_TABSTOP.0, lx + 106, y, 48, 26, ID_MAX_APPS_EDIT, font_ui);
-        mk_ctrl(hwnd, Some(4), w!("STATIC"), "网卡筛选关键词", 0, lx + 174, y + 4, 105, 22, 0, font_ui);
-        mk_ctrl(hwnd, Some(4), w!("EDIT"), "", WS_BORDER.0 | ES_AUTOHSCROLL as u32 | WS_TABSTOP.0, lx + 284, y, 198, 26, ID_NET_FLT_EDIT, font_ui);
-        y += 36;
+        mk_ctrl(hwnd, Some(4), w!("EDIT"), "", WS_BORDER.0 | WS_TABSTOP.0, lx + 104, y, 52, 26, ID_MAX_APPS_EDIT, font_ui);
+        mk_ctrl(hwnd, Some(4), w!("STATIC"), "网卡筛选关键词", 0, lx + 178, y + 4, 106, 22, 0, font_ui);
+        mk_ctrl(hwnd, Some(4), w!("EDIT"), "", WS_BORDER.0 | ES_AUTOHSCROLL as u32 | WS_TABSTOP.0, lx + 290, y, 206, 26, ID_NET_FLT_EDIT, font_ui);
 
+        let mut y = 300;
         mk_ctrl(hwnd, Some(4), w!("STATIC"), "左下便签标题", 0, lx, y + 4, 96, 22, 0, font_ui);
-        mk_ctrl(hwnd, Some(4), w!("EDIT"), "", WS_BORDER.0 | WS_TABSTOP.0, lx + 102, y, 160, 26, ID_NL_TITLE_EDIT, font_ui);
-        y += 28;
-        mk_ctrl(hwnd, Some(4), w!("EDIT"), "", WS_BORDER.0 | ES_MULTILINE as u32 | ES_AUTOVSCROLL as u32 | WS_VSCROLL.0 | WS_TABSTOP.0, lx, y, 482, 62, ID_NOTE_L_EDIT, font_ui);
-        y += 70;
-
+        mk_ctrl(hwnd, Some(4), w!("EDIT"), "", WS_BORDER.0 | WS_TABSTOP.0, lx + 104, y, 160, 26, ID_NL_TITLE_EDIT, font_ui);
+        y += 30;
+        mk_ctrl(hwnd, Some(4), w!("EDIT"), "", WS_BORDER.0 | ES_MULTILINE as u32 | ES_AUTOVSCROLL as u32 | WS_VSCROLL.0 | WS_TABSTOP.0, lx, y, 496, 62, ID_NOTE_L_EDIT, font_ui);
+        y += 72;
         mk_ctrl(hwnd, Some(4), w!("STATIC"), "右下便签标题", 0, lx, y + 4, 96, 22, 0, font_ui);
-        mk_ctrl(hwnd, Some(4), w!("EDIT"), "", WS_BORDER.0 | WS_TABSTOP.0, lx + 102, y, 160, 26, ID_NR_TITLE_EDIT, font_ui);
-        y += 28;
-        mk_ctrl(hwnd, Some(4), w!("EDIT"), "", WS_BORDER.0 | ES_MULTILINE as u32 | ES_AUTOVSCROLL as u32 | WS_VSCROLL.0 | WS_TABSTOP.0, lx, y, 482, 64, ID_NOTE_R_EDIT, font_ui);
+        mk_ctrl(hwnd, Some(4), w!("EDIT"), "", WS_BORDER.0 | WS_TABSTOP.0, lx + 104, y, 160, 26, ID_NR_TITLE_EDIT, font_ui);
+        y += 30;
+        mk_ctrl(hwnd, Some(4), w!("EDIT"), "", WS_BORDER.0 | ES_MULTILINE as u32 | ES_AUTOVSCROLL as u32 | WS_VSCROLL.0 | WS_TABSTOP.0, lx, y, 496, 64, ID_NOTE_R_EDIT, font_ui);
 
-        // ============================================================
-        // TAB 5: 配色与系统
-        // ============================================================
-        let mut y = 20;
-        mk_ctrl(hwnd, Some(5), w!("STATIC"), "配色主题预设", 0, lx, y + 4, 100, 22, 0, font_ui);
-        let cb_theme = mk_ctrl(hwnd, Some(5), w!("COMBOBOX"), "", CBS_DROPDOWNLIST as u32 | WS_TABSTOP.0, lx + 110, y, 220, 180, ID_THEME_COMBO, font_ui);
+        // ==================== TAB 5: 配色与系统 ====================
+        let mut y = 68;
+        mk_ctrl(hwnd, Some(5), w!("STATIC"), "桌面配色主题", 0, lx, y + 4, 100, 22, 0, font_ui);
+        let cb_theme = mk_ctrl(hwnd, Some(5), w!("COMBOBOX"), "", CBS_DROPDOWNLIST as u32 | WS_TABSTOP.0, lx + 112, y, 220, 180, ID_THEME_COMBO, font_ui);
         combo_add(
             cb_theme,
             &["btop 默认", "Tokyo Night", "Cyberpunk 霓虹", "Gruvbox 复古", "Aperture 琥珀", "自定义配色"],
             0,
         );
-        y += 42;
-
-        mk_ctrl(hwnd, Some(5), w!("STATIC"), "点击任意色块打开取色盘，即时自定义该项颜色：", 0, lx, y, 460, 20, 0, font_small);
-        y += 28;
+        y += 38;
+        mk_ctrl(hwnd, Some(5), w!("STATIC"), "点击任意色块打开取色盘，即时自定义该项颜色：", 0, lx, y, 460, 18, 0, font_small);
+        y += 26;
         for (i, lbl) in COLOR_LABELS.iter().enumerate() {
             let col = i % 5;
             let row = i / 5;
@@ -1828,34 +2216,34 @@ pub fn run_settings_window() {
                 w!("BUTTON"),
                 lbl,
                 BS_OWNERDRAW as u32 | WS_TABSTOP.0,
-                lx + (col as i32) * 98,
+                lx + (col as i32) * 100,
                 y + (row as i32) * 40,
-                90,
+                92,
                 32,
                 ID_COL_BASE + i as i32,
                 font_small,
             );
         }
-        y += 100;
 
+        let mut y = 262;
+        mk_ctrl(hwnd, Some(5), w!("STATIC"), "控制台外观", 0, lx, y + 4, 100, 22, 0, font_ui);
+        let cb_ct = mk_ctrl(hwnd, Some(5), w!("COMBOBOX"), "", CBS_DROPDOWNLIST as u32 | WS_TABSTOP.0, lx + 112, y, 200, 140, ID_CONSOLE_THEME_COMBO, font_ui);
+        combo_add(cb_ct, &["跟随系统 (System)", "深色模式 (Dark)", "浅色模式 (Light)"], 0);
+        y += 44;
         mk_ctrl(hwnd, Some(5), w!("STATIC"), "系统采样间隔", 0, lx, y + 3, 100, 22, 0, font_ui);
-        mk_slider(hwnd, 5, lx + 110, y, 300, ID_REFRESH_SLIDER, 500, 3000, 1200, font_ui);
-        mk_ctrl(hwnd, Some(5), w!("STATIC"), "1200 ms", 0, lx + 418, y + 3, 70, 22, ID_REFRESH_VAL, font_bold);
-        y += 50;
+        mk_slider(hwnd, 5, lx + 112, y, 304, ID_REFRESH_SLIDER, 500, 3000, 1200, font_ui);
+        mk_ctrl(hwnd, Some(5), w!("STATIC"), "1200 ms", 0, lx + 424, y + 3, 72, 22, ID_REFRESH_VAL, font_bold);
+        y += 44;
+        mk_toggle(hwnd, Some(5), "开机自动启动 sf-btop", lx, y, 220, ID_STARTUP_CHK, font_ui);
 
-        mk_ctrl(hwnd, Some(5), w!("BUTTON"), "开机自动启动 sf-btop", BS_AUTOCHECKBOX as u32 | WS_TABSTOP.0, lx, y, 220, 24, ID_STARTUP_CHK, font_ui);
-        y += 48;
+        mk_ctrl(hwnd, Some(5), w!("BUTTON"), "一键恢复默认配置", BS_OWNERDRAW as u32 | WS_TABSTOP.0, lx, 440, 160, 34, ID_RESET_BTN, font_ui);
+        mk_ctrl(hwnd, Some(5), w!("BUTTON"), "用记事本打开 config.json", BS_OWNERDRAW as u32 | WS_TABSTOP.0, lx + 176, 440, 200, 34, ID_JSON_BTN, font_ui);
 
-        mk_ctrl(hwnd, Some(5), w!("BUTTON"), "一键恢复默认配置", BS_OWNERDRAW as u32 | WS_TABSTOP.0, lx, y, 160, 34, ID_RESET_BTN, font_ui);
-        mk_ctrl(hwnd, Some(5), w!("BUTTON"), "用记事本打开 config.json", BS_OWNERDRAW as u32 | WS_TABSTOP.0, lx + 176, y, 200, 34, ID_JSON_BTN, font_ui);
-
-        // ============================================================
-        // Bottom Persistent Bar (y = 482)
-        // ============================================================
-        let chk_live = mk_ctrl(hwnd, None, w!("BUTTON"), "实时更新", BS_AUTOCHECKBOX as u32 | WS_TABSTOP.0, 16, 488, 92, 24, ID_LIVE_CHK, font_ui);
-        let _ = SendMessageW(chk_live, BM_SETCHECK, WPARAM(1), LPARAM(0));
-        mk_ctrl(hwnd, None, w!("STATIC"), "✓ 实时更新已开启 — 修改即刻同步到桌面", 0, 168, 490, 360, 22, ID_STATUS_LBL, font_small);
-        mk_ctrl(hwnd, None, w!("BUTTON"), "立即保存", BS_OWNERDRAW as u32 | WS_TABSTOP.0, 558, 484, 104, 32, ID_SAVE_BTN, font_bold);
+        // ==================== Bottom Persistent Bar ====================
+        mk_toggle(hwnd, None, "实时更新", 16, 532, 120, ID_LIVE_CHK, font_ui);
+        set_checked(hwnd, ID_LIVE_CHK, true);
+        mk_ctrl(hwnd, None, w!("STATIC"), "✓ 实时更新已开启 — 修改即刻同步到桌面", 0, 196, 534, 390, 22, ID_STATUS_LBL, font_small);
+        mk_ctrl(hwnd, None, w!("BUTTON"), "立即保存", BS_OWNERDRAW as u32 | WS_TABSTOP.0, 620, 528, 108, 32, ID_SAVE_BTN, font_bold);
 
         populate_ui_from_cfg(hwnd, &cfg);
 

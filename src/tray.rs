@@ -49,13 +49,6 @@ static TRAY_STATE: OnceLock<TraySignals> = OnceLock::new();
 
 fn launch_settings_process() {
     if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            let winui = dir.join("sf-btop-settings.exe");
-            if winui.exists() {
-                let _ = Command::new(winui).current_dir(dir).spawn();
-                return;
-            }
-        }
         let _ = Command::new(exe).arg("--settings").spawn();
     }
 }

@@ -34,13 +34,13 @@ Name: "desktopicon"; Description: "创建桌面快捷方式 (Create a desktop sh
 Name: "startup"; Description: "开机自动启动 sf-btop (Start automatically with Windows)"; GroupDescription: "附加选项:"
 
 [Files]
-Source: "..\dist\*"; DestDir: "{app}"; Excludes: "config.json,*.bat,*.pdb,*.tmp"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "sf-btop.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "sf-btop.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "README.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\sf-btop.ico"
-Name: "{group}\{#MyAppName} 控制台 (WinUI 3)"; Filename: "{app}\sf-btop-settings.exe"; IconFilename: "{app}\sf-btop.ico"
+Name: "{group}\{#MyAppName} 控制台"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--settings"; IconFilename: "{app}\sf-btop.ico"
 Name: "{group}\{#MyAppName} 窗口预览模式"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--windowed"; IconFilename: "{app}\sf-btop.ico"
 Name: "{group}\使用说明"; Filename: "{app}\README.txt"
 Name: "{group}\卸载 {#MyAppName}"; Filename: "{uninstallexe}"
@@ -51,7 +51,7 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "立即启动 {#MyAppName} 桌面监视器"; Flags: nowait postinstall skipifsilent
-Filename: "{app}\sf-btop-settings.exe"; Description: "打开 WinUI 3 控制台"; Flags: nowait postinstall skipifsilent unchecked
+Filename: "{app}\{#MyAppExeName}"; Parameters: "--settings"; Description: "打开控制台"; Flags: nowait postinstall skipifsilent unchecked
 
 [UninstallDelete]
 Type: files; Name: "{app}\config.json"
@@ -62,7 +62,6 @@ var
   ResultCode: Integer;
 begin
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM sf-btop.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM sf-btop-settings.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Sleep(300);
 end;
 
