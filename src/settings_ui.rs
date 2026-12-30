@@ -17,10 +17,11 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, Ellipse,
-    EndPaint, FillRect, InvalidateRect, LineTo, MoveToEx, RoundRect, SelectObject, SetBkColor,
-    SetBkMode, SetTextColor, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
+    EndPaint, FillRect, InvalidateRect, LineTo, MoveToEx, RedrawWindow, RoundRect, SelectObject,
+    SetBkColor, SetBkMode, SetTextColor, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
     DEFAULT_PITCH, DT_CENTER, DT_LEFT, DT_SINGLELINE, DT_VCENTER, FF_DONTCARE, HBRUSH, HDC, HFONT,
-    OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, TRANSPARENT,
+    OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE,
+    RDW_UPDATENOW, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Registry::{
@@ -420,8 +421,23 @@ fn set_startup_enabled(enable: bool) -> bool {
     false
 }
 
+static UXTHEME_HANDLE: OnceLock<isize> = OnceLock::new();
+
+unsafe fn uxtheme_mod() -> Option<windows::Win32::Foundation::HMODULE> {
+    let raw = *UXTHEME_HANDLE.get_or_init(|| {
+        LoadLibraryW(w!("uxtheme.dll"))
+            .map(|h| h.0 as isize)
+            .unwrap_or(0)
+    });
+    if raw == 0 {
+        None
+    } else {
+        Some(windows::Win32::Foundation::HMODULE(raw as *mut c_void))
+    }
+}
+
 unsafe fn set_uxtheme_app_mode(dark: bool) {
-    if let Ok(ux) = LoadLibraryW(w!("uxtheme.dll")) {
+    if let Some(ux) = uxtheme_mod() {
         if let Some(p) = GetProcAddress(ux, PCSTR(135usize as *const u8)) {
             let func: unsafe extern "system" fn(i32) -> i32 = std::mem::transmute(p);
             let _ = func(if dark { 2 } else { 3 }); // 2=ForceDark, 3=ForceLight
@@ -434,7 +450,7 @@ unsafe fn set_uxtheme_app_mode(dark: bool) {
 }
 
 unsafe fn allow_dark_mode_for_window(hwnd: HWND, dark: bool) {
-    if let Ok(ux) = LoadLibraryW(w!("uxtheme.dll")) {
+    if let Some(ux) = uxtheme_mod() {
         if let Some(p) = GetProcAddress(ux, PCSTR(133usize as *const u8)) {
             let func: unsafe extern "system" fn(HWND, BOOL) -> BOOL = std::mem::transmute(p);
             let _ = func(hwnd, BOOL(if dark { 1 } else { 0 }));
@@ -443,7 +459,7 @@ unsafe fn allow_dark_mode_for_window(hwnd: HWND, dark: bool) {
 }
 
 unsafe fn set_window_theme(hwnd: HWND, subapp: PCWSTR) {
-    if let Ok(ux) = LoadLibraryW(w!("uxtheme.dll")) {
+    if let Some(ux) = uxtheme_mod() {
         if let Some(p) = GetProcAddress(ux, s!("SetWindowTheme")) {
             let func: unsafe extern "system" fn(HWND, PCWSTR, PCWSTR) -> i32 =
                 std::mem::transmute(p);
@@ -476,11 +492,15 @@ unsafe fn apply_console_theme_live(hwnd: HWND, mode: &str) {
                     (false, _) => w!("Explorer"),
                 };
                 set_window_theme(h, theme);
-                let _ = InvalidateRect(h, None, true);
             }
         }
     }
-    let _ = InvalidateRect(hwnd, None, true);
+    let _ = RedrawWindow(
+        hwnd,
+        None,
+        None,
+        RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_ERASE | RDW_UPDATENOW,
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1867,14 +1887,16 @@ pub fn run_settings_window() {
         let font_mono = mk_f(-14, 400, w!("Consolas"));
         let font_icon = mk_f(-16, 400, w!("Segoe Fluent Icons"));
 
+        let dark_bg_main = CreateSolidBrush(DARK_PAL.bg_main);
+        let light_bg_main = CreateSolidBrush(LIGHT_PAL.bg_main);
         let dark_b = ThemeBrushes {
-            bg_main: CreateSolidBrush(DARK_PAL.bg_main),
+            bg_main: dark_bg_main,
             bg_sidebar: CreateSolidBrush(DARK_PAL.bg_sidebar),
             bg_card: CreateSolidBrush(DARK_PAL.bg_card),
             bg_input: CreateSolidBrush(DARK_PAL.bg_input),
         };
         let light_b = ThemeBrushes {
-            bg_main: CreateSolidBrush(LIGHT_PAL.bg_main),
+            bg_main: light_bg_main,
             bg_sidebar: CreateSolidBrush(LIGHT_PAL.bg_sidebar),
             bg_card: CreateSolidBrush(LIGHT_PAL.bg_card),
             bg_input: CreateSolidBrush(LIGHT_PAL.bg_input),
@@ -1897,9 +1919,9 @@ pub fn run_settings_window() {
             hInstance: hinst.into(),
             lpszClassName: cls,
             hbrBackground: if initial_dark {
-                RES.get().unwrap().dark.bg_main
+                dark_bg_main
             } else {
-                RES.get().unwrap().light.bg_main
+                light_bg_main
             },
             ..Default::default()
         };

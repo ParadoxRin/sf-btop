@@ -498,8 +498,10 @@ impl NativeNetSampler {
         let reset_baseline = dt > 5.0 || dt < 0.05;
 
         // Collect all valid non-filter, non-loopback UP interfaces
-        // (luid, alias, is_hardware, rx_delta, tx_delta)
-        let mut candidates: Vec<(u64, String, bool, u64, u64)> = Vec::new();
+        // Prefer hardware NICs in auto mode (prevents VPN/TUN double-counting),
+        // with automatic fallback to virtual NICs if running in a VM with zero hardware NICs.
+        let mut hw_candidates: Vec<(u64, String, bool, u64, u64)> = Vec::new();
+        let mut virt_candidates: Vec<(u64, String, bool, u64, u64)> = Vec::new();
         let mut seen_luids: HashSet<u64> = HashSet::new();
 
         unsafe {
@@ -560,20 +562,26 @@ impl NativeNetSampler {
                     if !al_lower.contains(&filter_lower) && !desc_lower.contains(&filter_lower) {
                         continue;
                     }
-                } else if !is_hw {
-                    // Auto mode: skip non-hardware virtual/miniport adapters to avoid double-counting
-                    continue;
+                    hw_candidates.push((luid, alias, is_hw, rx_delta, tx_delta));
+                } else if is_hw {
+                    hw_candidates.push((luid, alias, is_hw, rx_delta, tx_delta));
+                } else {
+                    virt_candidates.push((luid, alias, is_hw, rx_delta, tx_delta));
                 }
-
-                candidates.push((luid, alias, is_hw, rx_delta, tx_delta));
             }
             FreeMibTable(table as *const std::ffi::c_void);
         }
 
         self.prev_octets.retain(|k, _| seen_luids.contains(k));
 
+        let pool = if !hw_candidates.is_empty() {
+            &hw_candidates
+        } else {
+            &virt_candidates
+        };
+
         // Pick single active primary adapter: highest traffic this tick, else sticky last active, else first HW
-        let chosen = candidates
+        let chosen = pool
             .iter()
             .max_by_key(|(luid, _, is_hw, rx, tx)| {
                 let traffic = rx.saturating_add(*tx);

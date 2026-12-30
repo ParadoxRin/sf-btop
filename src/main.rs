@@ -252,9 +252,11 @@ fn main() {
                     desktop::attach_behind_icons(hwnd);
                 }
                 applied_desktop_sig = sig;
-            } else if is_we && last_z_check.elapsed() >= Duration::from_secs(1) {
+            } else if last_z_check.elapsed() >= Duration::from_secs(1) {
                 last_z_check = Instant::now();
-                desktop::keep_at_bottom(hwnd);
+                if desktop::keep_at_bottom(hwnd, dwm_full, cfg.appearance.acrylic_tint_alpha) {
+                    force_render = true;
+                }
             }
         }
 

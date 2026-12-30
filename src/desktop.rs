@@ -7,12 +7,13 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowExW, FindWindowW, GetClassNameW, GetForegroundWindow, GetSystemMetrics,
-    GetWindowLongPtrW, GetWindowRect, IsIconic, SendMessageTimeoutW, SetParent, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow, SystemParametersInfoW, GWL_EXSTYLE, GWL_STYLE, HWND_BOTTOM,
-    HWND_TOP, SMTO_NORMAL, SM_CXSCREEN, SM_CYSCREEN, SPI_GETDESKWALLPAPER, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-    WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
+    EnumWindows, FindWindowExW, FindWindowW, GetClassNameW, GetForegroundWindow, GetParent,
+    GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, IsIconic, IsWindowVisible,
+    SendMessageTimeoutW, SetParent, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    SystemParametersInfoW, GWL_EXSTYLE, GWL_STYLE, HWND_BOTTOM, HWND_TOP, SMTO_NORMAL,
+    SM_CXSCREEN, SM_CYSCREEN, SPI_GETDESKWALLPAPER, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_SHOWWINDOW, SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WS_CHILD,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 #[repr(C)]
@@ -363,33 +364,64 @@ pub fn apply_wallpaper_engine_overlay(hwnd: HWND, dwm_fullscreen_acrylic: bool, 
     set_dwm_acrylic(hwnd, dwm_fullscreen_acrylic, tint_alpha);
 }
 
-/// Keeps our window sandwiched right behind SHELLDLL_DefView (icons) and in front of WorkerW (Wallpaper Engine)
-pub fn keep_at_bottom(hwnd: HWND) {
+/// Self-healing watchdog: keeps our window attached, visible, sized to the monitor,
+/// and sandwiched right behind SHELLDLL_DefView (icons) and in front of WorkerW (Wallpaper Engine).
+/// Automatically recovers after Explorer restart, Wallpaper Engine reload, Win+D, or monitor sleep/wake!
+pub fn keep_at_bottom(hwnd: HWND, dwm_fullscreen_acrylic: bool, tint_alpha: f32) -> bool {
     let mr = monitor_rect_for(hwnd);
+    let mw = (mr.right - mr.left).max(320);
+    let mh = (mr.bottom - mr.top).max(200);
+    let mut reattached = false;
+
     unsafe {
-        if IsIconic(hwnd).as_bool() {
+        if IsIconic(hwnd).as_bool() || !IsWindowVisible(hwnd).as_bool() {
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            reattached = true;
         }
-        if let Some((_, shell_view)) = find_progman_and_shell_view() {
+        let cur_parent = GetParent(hwnd).unwrap_or_default();
+
+        if let Some((progman, shell_view)) = find_progman_and_shell_view() {
+            if cur_parent != progman {
+                let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+                let new_style = (style & !(WS_POPUP.0 as isize)) | (WS_CHILD.0 as isize);
+                if new_style != style {
+                    SetWindowLongPtrW(hwnd, GWL_STYLE, new_style);
+                }
+                let _ = SetParent(hwnd, progman);
+                reattached = true;
+            }
             let _ = SetWindowPos(
                 hwnd,
                 shell_view,
                 0,
                 0,
-                mr.right - mr.left,
-                mr.bottom - mr.top,
+                mw,
+                mh,
                 SWP_NOACTIVATE | SWP_SHOWWINDOW,
             );
-        } else {
+        } else if let Some(workerw) = find_desktop_workerw() {
+            if cur_parent != workerw {
+                let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+                let new_style = (style & !(WS_POPUP.0 as isize)) | (WS_CHILD.0 as isize);
+                if new_style != style {
+                    SetWindowLongPtrW(hwnd, GWL_STYLE, new_style);
+                }
+                let _ = SetParent(hwnd, workerw);
+                reattached = true;
+            }
             let _ = SetWindowPos(
                 hwnd,
                 HWND_TOP,
                 0,
                 0,
-                mr.right - mr.left,
-                mr.bottom - mr.top,
+                mw,
+                mh,
                 SWP_NOACTIVATE | SWP_SHOWWINDOW,
             );
         }
     }
+    if reattached {
+        set_dwm_acrylic(hwnd, dwm_fullscreen_acrylic, tint_alpha);
+    }
+    reattached
 }
